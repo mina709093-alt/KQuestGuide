@@ -83,7 +83,7 @@ local function Build()
   win:SetSize(500, 400)
   win:SetPoint("CENTER", -220, 0)
   win:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8x8", edgeFile = "Interface\\Buttons\\WHITE8x8", edgeSize = 1 })
-  win:SetBackdropColor(0.035, 0.055, 0.065, 0.96)
+  win:SetBackdropColor(0.078, 0.078, 0.090, 0.96)
   win:SetBackdropBorderColor(0, 0, 0, 1)
   win:SetMovable(true); win:EnableMouse(true); win:RegisterForDrag("LeftButton")
   win:SetScript("OnDragStart", win.StartMoving); win:SetScript("OnDragStop", win.StopMovingOrSizing)
@@ -95,6 +95,14 @@ local function Build()
   title:SetText("레벨 구간 기록")
   local close = CreateFrame("Button", nil, win, "UIPanelCloseButton")
   close:SetPoint("TOPRIGHT", 2, 2)
+  if KQG.Skin then
+    KQG.Skin.Title(title, 15)
+    KQG.Skin.TopLine(win, nil, 2, 1)
+    close:SetSize(20, 20)
+    close:ClearAllPoints()
+    close:SetPoint("TOPRIGHT", -8, -9)
+    KQG.Skin.FlatButton(close, "X")
+  end
   local sf = CreateFrame("ScrollFrame", nil, win, "UIPanelScrollFrameTemplate")
   sf:SetPoint("TOPLEFT", 12, -40); sf:SetPoint("BOTTOMRIGHT", -30, 12)
   local child = CreateFrame("Frame", nil, sf)
@@ -120,10 +128,10 @@ local function Render()
   if rate and rate > 0 then
     add(("  |cff4db8e0지금 속도면 다음 레벨까지 약 %s|r"):format(fmtTime((mx - xp) / rate * 3600)))
   else
-    add("  |cff8fa0b0속도는 2분 이상 기록되면 계산됩니다.|r")
+    add("  |cff8c8273속도는 2분 이상 기록되면 계산됩니다.|r")
   end
   add("")
-  add("|cffffd200지난 레벨|r  |cff8fa0b0(레벨 · 걸린 접속 시간 · 퀘스트 · 시간당 경험치 · 경험치를 가장 많이 얻은 지역)|r")
+  add("|cffffd200지난 레벨|r  |cff8c8273(레벨 · 걸린 접속 시간 · 퀘스트 · 시간당 경험치 · 경험치를 가장 많이 얻은 지역)|r")
   local keys = {}
   for k, v in pairs(J.levels) do if k ~= lv and v.secs > 0 then keys[#keys + 1] = k end end
   table.sort(keys, function(a, b) return a > b end)
@@ -137,7 +145,7 @@ local function Render()
   end
   if #keys > 0 then
     add("")
-    add(("|cff8fa0b0기록된 %d개 레벨 합계: 접속 %s · 퀘스트 %d개|r"):format(#keys, fmtTime(totalS), totalQ))
+    add(("|cff8c8273기록된 %d개 레벨 합계: 접속 %s · 퀘스트 %d개|r"):format(#keys, fmtTime(totalS), totalQ))
   end
   text:SetText(table.concat(out, "\n"))
   win.child:SetHeight(text:GetStringHeight() + 10)

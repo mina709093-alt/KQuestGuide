@@ -26,9 +26,9 @@ local CHECK_EVERY = 1    -- 위치 확인 주기 (초)
 local POPUP_SECS = 10    -- 시험 알림(/kqg 책 시험) 창이 저절로 닫히기까지 (초)
 
 -- 상수 스타일 색
-local C_TEXT = { 0.93, 0.94, 0.96 }
-local C_MUTED = { 0.55, 0.60, 0.63 }
-local C_ACCENT = { 0.063, 0.816, 0.627 }
+local C_TEXT = { 0.949, 0.933, 0.902 }
+local C_MUTED = { 0.55, 0.51, 0.45 }
+local C_ACCENT = { 0.72, 0.70, 0.66 }
 
 local function Print(t) if K.Print then K.Print(t) end end
 local function Now() return GetTime and GetTime() or 0 end
@@ -374,7 +374,7 @@ local function BuildPopup()
   f:SetFrameStrata("DIALOG")
   if f.SetBackdrop then
     f:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8x8", edgeFile = "Interface\\Buttons\\WHITE8x8", edgeSize = 1 })
-    f:SetBackdropColor(0.035, 0.055, 0.065, 0.96)
+    f:SetBackdropColor(0.078, 0.078, 0.090, 0.96)
     f:SetBackdropBorderColor(0, 0, 0, 1)
   end
   local ac = f:CreateTexture(nil, "ARTWORK")
@@ -387,10 +387,12 @@ local function BuildPopup()
     ac:SetTexture("Interface\\Buttons\\WHITE8X8")
     ac:SetVertexColor(C_ACCENT[1], C_ACCENT[2], C_ACCENT[3], 1)
   end
+  if KQG.Skin then KQG.Skin.TopLine(f, ac, 2, 0) end
   f.title = f:CreateFontString(nil, "OVERLAY", "GameFontNormal")
   f.title:SetPoint("TOP", 0, -12)
   f.title:SetTextColor(C_ACCENT[1], C_ACCENT[2], C_ACCENT[3])
   f.title:SetText("주변에 책이 있으니 찾아보세요")
+  if KQG.Skin then KQG.Skin.Title(f.title, 14) end
   f.text = f:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
   f.text:SetPoint("TOP", 0, -34)
   f.text:SetWidth(350)
@@ -404,6 +406,7 @@ local function BuildPopup()
     b:SetSize(108, 22)
     b:SetPoint("BOTTOM", f, "BOTTOM", x, 10)
     b:SetText(label)
+    if KQG.Skin then KQG.Skin.FlatButton(b) end
     b:SetScript("OnClick", function() local ok, err = pcall(fn) if not ok then Print("책 알림 오류: " .. tostring(err)) end f:Hide() end)
     return b
   end
@@ -578,13 +581,14 @@ local function ShowExport(text)
     f:SetScript("OnDragStop", function(s) s:StopMovingOrSizing() end)
     if f.SetBackdrop then
       f:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8x8", edgeFile = "Interface\\Buttons\\WHITE8x8", edgeSize = 1 })
-      f:SetBackdropColor(0.035, 0.055, 0.065, 0.97)
+      f:SetBackdropColor(0.078, 0.078, 0.090, 0.97)
       f:SetBackdropBorderColor(0, 0, 0, 1)
     end
     local t = f:CreateFontString(nil, "OVERLAY", "GameFontNormal")
     t:SetPoint("TOPLEFT", 14, -12)
     t:SetTextColor(C_ACCENT[1], C_ACCENT[2], C_ACCENT[3])
     t:SetText("책 위치 내보내기 (BookData.lua 형식)")
+    if KQG.Skin then KQG.Skin.Title(t, 14) KQG.Skin.TopLine(f, nil, 2, 1) end
     local hint = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     hint:SetPoint("TOPLEFT", 14, -32)
     hint:SetTextColor(C_MUTED[1], C_MUTED[2], C_MUTED[3])
@@ -607,6 +611,7 @@ local function ShowExport(text)
     close:SetSize(80, 22)
     close:SetPoint("BOTTOMRIGHT", -14, 12)
     close:SetText("닫기")
+    if KQG.Skin then KQG.Skin.FlatButton(close) end
     close:SetScript("OnClick", function() f:Hide() end)
     tinsert(UISpecialFrames, "KQGBookExport")
     exportFrame = f
@@ -658,7 +663,7 @@ local function Summary()
   end
   local bank = (c and c.bankTime and c.bankTime > 0 and date) and date("%m-%d %H:%M", c.bankTime) or "없음"
   Print(string.format("책 알림 %s / 지점 %d곳 (좌표 있음 %d곳) / 남은 책 %d권 / 반경 %d야드 / 은행 기록: %s",
-    b.off and "|cffff6060꺼짐|r" or "|cff10d0a0켜짐|r", #all, withXY, left, b.radius, bank))
+    b.off and "|cffff6060꺼짐|r" or "|cffb8b3a8켜짐|r", #all, withXY, left, b.radius, bank))
   if q.n.all + q.lv60.all > 0 then
     Print(string.format("반납: %d / %d권, 60레벨 책 %d / %d권", q.n.done, q.n.all, q.lv60.done, q.lv60.all))
   end

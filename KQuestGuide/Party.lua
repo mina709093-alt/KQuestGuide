@@ -7,14 +7,14 @@ if not KQG then return end
 local PREFIX = "KQGP"
 local FONT_R = "Interface\\AddOns\\KQuestGuide\\fonts\\MaruBuri-Regular.ttf"
 local FONT_B = "Interface\\AddOns\\KQuestGuide\\fonts\\MaruBuri-Bold.ttf"
-local C_TEXT = { 0.93, 0.94, 0.96 }
-local C_MUTED = { 0.55, 0.60, 0.63 }
+local C_TEXT = { 0.949, 0.933, 0.902 }
+local C_MUTED = { 0.55, 0.51, 0.45 }
 -- 상수 스타일 색 (상수팩 공통 색)
-local C_ACCENT = { 0.063, 0.816, 0.627 }
-local C_SEL = { 0.045, 0.32, 0.26 }
+local C_ACCENT = { 0.72, 0.70, 0.66 }
+local C_SEL = { 0.26, 0.25, 0.24 }
 local BG_ALPHA = 0.92
-local C_GREEN = { 0.18, 0.64, 0.42 }
-local C_RED = { 0.90, 0.25, 0.22 }
+local C_GREEN = { 0.24, 0.50, 0.30 }
+local C_RED = { 0.93, 0.36, 0.30 }
 local ROWS = 5
 local STALE = 120
 
@@ -356,20 +356,20 @@ end
 KQG.PartyNote = function()
   local d = KQG.DB()
   if d.partyMode and syncState == "sharing" then
-    return "|cffe0701f[퀘스트 공유 진행 중]|r 공유가 끝나면 같이 진행합니다. (" .. syncCount .. "개 남음)"
+    return "|cfff2b851[퀘스트 공유 진행 중]|r 공유가 끝나면 같이 진행합니다. (" .. syncCount .. "개 남음)"
   end
   if not KQG.PartyActive() then return nil end
   if syncState == "sharing" then
-    return "|cffe0701f[퀘스트 공유 진행 중]|r 공유가 끝나면 같이 진행합니다. (" .. syncCount .. "개 남음)"
+    return "|cfff2b851[퀘스트 공유 진행 중]|r 공유가 끝나면 같이 진행합니다. (" .. syncCount .. "개 남음)"
   end
   local t, o = FreshOrder()
   if not o then return nil end
   if o == Short(UnitName("player")) then
-    return "|cff4a9fc7[파티 진행]|r 내가 기준입니다. 파티원이 내 순서를 따라옵니다."
+    return "|cff7db8ff[파티 진행]|r 내가 기준입니다. 파티원이 내 순서를 따라옵니다."
   elseif t then
-    return "|cff4a9fc7[파티 진행]|r " .. o .. " 님의 순서에 맞춰 같은 퀘스트를 진행합니다."
+    return "|cff7db8ff[파티 진행]|r " .. o .. " 님의 순서에 맞춰 같은 퀘스트를 진행합니다."
   end
-  return "|cff4a9fc7[파티 진행]|r " .. o .. " 님의 순서를 기다리는 중..."
+  return "|cff7db8ff[파티 진행]|r " .. o .. " 님의 순서를 기다리는 중..."
 end
 
 -- ===== 기준 파티원의 현재 단계 (핀/점선 안내용) =====
@@ -463,7 +463,7 @@ KQG.PartyFollowSteps = function()
     if e.kind == "travel" or #ids == 0 then
       g.kind = "travel"
       g.state = "MOVING_TO_NEXT_REGION"
-      g.title = "|cffe0701f[파티 이동]|r " .. (KQG.MapName and KQG.MapName(e.map) or "목표 지역") .. "(으)로 이동"
+      g.title = "|cfff2b851[파티 이동]|r " .. (KQG.MapName and KQG.MapName(e.map) or "목표 지역") .. "(으)로 이동"
       g.where = o .. " 님의 목표 지점으로 이동하세요."
     elseif e.kind == "turnin" then g.state = "MOVING_TO_TURN_IN_NPC"
     elseif e.kind == "accept" then g.state = "MOVING_TO_QUEST_GIVER"
@@ -617,8 +617,8 @@ local function Refresh()
   if not frame or not frame:IsShown() then return end
   local inParty, have, need, ms = Conditions()
   local allOk = inParty and (have == need or KQG.DB().partyQuest and true or false)
-  frame.c1:SetText((inParty and "|cff2fa26a✔|r" or "|cffe04a3a✘|r") .. "  파티에 속해 있음")
-  frame.c2:SetText((allOk and "|cff2fa26a✔|r" or "|cffe04a3a✘|r") .. "  파티원 모두 이 애드온 사용 (" .. have .. "/" .. need .. ")")
+  frame.c1:SetText((inParty and "|cff8cd98c✔|r" or "|cffed5c4d✘|r") .. "  파티에 속해 있음")
+  frame.c2:SetText((allOk and "|cff8cd98c✔|r" or "|cffed5c4d✘|r") .. "  파티원 모두 이 애드온 사용 (" .. have .. "/" .. need .. ")")
   local on = KQG.DB().partyMode and true or false
   if on and not allOk then
     KQG.DB().partyMode = false
@@ -629,21 +629,21 @@ local function Refresh()
   do
     local qon = KQG.DB().partyQuest and true or false
     frame.qbtn.label:SetText(qon and "파티 퀘스트 중지" or "파티 퀘스트 시작")
-    local qb = qon and { 0.045, 0.32, 0.26 } or (allPm and { 0.18, 0.64, 0.42 } or { 0.055, 0.085, 0.10 })
+    local qb = qon and { 0.26, 0.25, 0.24 } or (allPm and { 0.24, 0.50, 0.30 } or { 0.13, 0.13, 0.145 })
     frame.qbtn.base = qb
-    frame.qbtn.hover = qon and { 0.06, 0.40, 0.32 } or (allPm and { 0.24, 0.74, 0.50 } or { 0.08, 0.12, 0.14 })
+    frame.qbtn.hover = qon and { 0.34, 0.33, 0.31 } or (allPm and { 0.30, 0.60, 0.36 } or { 0.18, 0.18, 0.20 })
     Solid(frame.qbtn.bg, qb[1], qb[2], qb[3], 1)
     frame.qbtn.label:SetTextColor(allPm and 1 or 0.55, allPm and 1 or 0.58, allPm and 1 or 0.62)
   end
   frame.btn.label:SetText(on and "파티 모드 끄기" or "파티 모드 시작")
-  local base = on and { 0.045, 0.32, 0.26 } or (allOk and C_SEL or { 0.055, 0.085, 0.10 })
+  local base = on and { 0.26, 0.25, 0.24 } or (allOk and C_SEL or { 0.13, 0.13, 0.145 })
   frame.btn.base = base
-  frame.btn.hover = on and { 0.06, 0.40, 0.32 } or (allOk and { 0.06, 0.40, 0.32 } or { 0.08, 0.12, 0.14 })
+  frame.btn.hover = on and { 0.34, 0.33, 0.31 } or (allOk and { 0.34, 0.33, 0.31 } or { 0.18, 0.18, 0.20 })
   Solid(frame.btn.bg, base[1], base[2], base[3], 1)
   frame.btn.enabled = allOk or on
   local same, why = AllSameMap()
   frame.sameOk = same
-  frame.last:SetText((on and not AllPM() and "|cffe6c229모든 파티원이 파티 모드를 켜면 퀘스트 공유가 시작되고, 끝나면 파티 퀘스트를 시작할 수 있습니다.|r\n" or "") .. (syncState == "sharing" and "|cffe0701f퀘스트 공유 진행 중 (" .. syncCount .. "개 남음)|r\n" or (syncState == "ready" and "|cff2fa26a파티 모드 정상 실행|r\n" or "")) .. "최근 공유: " .. lastShare .. (same and "" or ("\n|cffe6c229공유 대기: " .. tostring(why) .. "|r")))
+  frame.last:SetText((on and not AllPM() and "|cfff2b851모든 파티원이 파티 모드를 켜면 퀘스트 공유가 시작되고, 끝나면 파티 퀘스트를 시작할 수 있습니다.|r\n" or "") .. (syncState == "sharing" and "|cfff2b851퀘스트 공유 진행 중 (" .. syncCount .. "개 남음)|r\n" or (syncState == "ready" and "|cff8cd98c파티 모드 정상 실행|r\n" or "")) .. "최근 공유: " .. lastShare .. (same and "" or ("\n|cfff2b851공유 대기: " .. tostring(why) .. "|r")))
   if frame.tShare and frame.tShare.refresh then frame.tShare.refresh() end
   -- (0.34.3) 상태 글과 설명 글이 파티원 목록과 겹치지 않게 창 높이를 늘립니다(목록 아래 끝 374)
   pcall(function()
@@ -660,14 +660,14 @@ local function Refresh()
       row.name:SetText(Short(m.name))
       row.name:SetTextColor(ClassColor(m.unit))
       if fresh then
-        row.addon:SetText("|cff2fa26a사용|r")
+        row.addon:SetText("|cff8cd98c사용|r")
         row.lv:SetText(tostring(st.level))
         local mn = KQG.MapName and st.map and st.map > 0 and KQG.MapName(st.map) or "-"
         row.zone:SetText(mn)
-        row.pm:SetText(st.pm and (st.syncing and "|cffe6c229●|r" or "|cff2fa26a●|r") or "|cffe04a3a●|r")
-        row.pq:SetText((st.pm and st.pq) and "|cff2fa26a●|r" or "|cffe04a3a●|r")
+        row.pm:SetText(st.pm and (st.syncing and "|cfff2b851●|r" or "|cff8cd98c●|r") or "|cffed5c4d●|r")
+        row.pq:SetText((st.pm and st.pq) and "|cff8cd98c●|r" or "|cffed5c4d●|r")
       else
-        row.addon:SetText("|cffe04a3a미사용|r")
+        row.addon:SetText("|cffed5c4d미사용|r")
         row.lv:SetText(UnitLevel(m.unit) and tostring(UnitLevel(m.unit)) or "-")
         row.zone:SetText("-")
         row.pm:SetText("|cff666666●|r")
@@ -959,7 +959,7 @@ Banner = function(l1, l2, secs)
     b:SetPoint("CENTER", UIParent, "CENTER", 0, 120)
     b.bg = b:CreateTexture(nil, "BACKGROUND")
     b.bg:SetAllPoints()
-    Solid(b.bg, 0.02, 0.035, 0.042, 0.80)
+    Solid(b.bg, 0.055, 0.055, 0.063, 0.80)
     b.t1 = b:CreateFontString(nil, "OVERLAY", "GameFontHighlightLarge")
     b.t1:SetPoint("TOP", b, "TOP", 0, -16)
     SetF(b.t1, 32, true)
@@ -1021,12 +1021,13 @@ local function Build()
   f:Hide()
   local bg = f:CreateTexture(nil, "BACKGROUND")
   bg:SetAllPoints()
-  Solid(bg, 0.035, 0.055, 0.065, 1)
+  Solid(bg, 0.078, 0.078, 0.090, 1)
   local ac = f:CreateTexture(nil, "ARTWORK")
   ac:SetPoint("TOPLEFT", f, "TOPLEFT", 0, 0)
   ac:SetPoint("TOPRIGHT", f, "TOPRIGHT", 0, 0)
   ac:SetHeight(3)
   Solid(ac, C_GREEN[1], C_GREEN[2], C_GREEN[3], 1)
+  if KQG.Skin then KQG.Skin.TopLine(f, ac, 2, 0) end
   for _, def in ipairs({ { "TOPLEFT", "TOPRIGHT", "h" }, { "BOTTOMLEFT", "BOTTOMRIGHT", "h" },
     { "TOPLEFT", "BOTTOMLEFT", "w" }, { "TOPRIGHT", "BOTTOMRIGHT", "w" } }) do
     local t = f:CreateTexture(nil, "BORDER")
@@ -1074,8 +1075,8 @@ local function Build()
   qbtn.label = qbtn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
   qbtn.label:SetPoint("CENTER", qbtn, "CENTER", 0, 0)
   SetF(qbtn.label, 13, true)
-  qbtn.base = { 0.055, 0.085, 0.10 }
-  qbtn.hover = { 0.08, 0.12, 0.14 }
+  qbtn.base = { 0.13, 0.13, 0.145 }
+  qbtn.hover = { 0.18, 0.18, 0.20 }
   qbtn:SetScript("OnEnter", function() Solid(qbtn.bg, qbtn.hover[1], qbtn.hover[2], qbtn.hover[3], 1) end)
   qbtn:SetScript("OnLeave", function() Solid(qbtn.bg, qbtn.base[1], qbtn.base[2], qbtn.base[3], 1) end)
   qbtn:SetScript("OnClick", function()
@@ -1113,8 +1114,8 @@ local function Build()
   btn.label = btn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
   btn.label:SetPoint("CENTER", btn, "CENTER", 0, 0)
   SetF(btn.label, 13, true)
-  btn.base = { 0.055, 0.085, 0.10 }
-  btn.hover = { 0.08, 0.12, 0.14 }
+  btn.base = { 0.13, 0.13, 0.145 }
+  btn.hover = { 0.18, 0.18, 0.20 }
   btn:SetScript("OnEnter", function() Solid(btn.bg, btn.hover[1], btn.hover[2], btn.hover[3], 1) end)
   btn:SetScript("OnLeave", function() Solid(btn.bg, btn.base[1], btn.base[2], btn.base[3], 1) end)
   btn:SetScript("OnClick", function()
@@ -1158,12 +1159,12 @@ local function Build()
       if field == "partyShare" and frame and frame.sameOk == false then
         b.label:SetText(label .. " 비활성 (다른 지역)")
         b.label:SetTextColor(0.55, 0.57, 0.62)
-        Solid(b.bg, 0.03, 0.045, 0.052, 1)
+        Solid(b.bg, 0.065, 0.065, 0.075, 1)
         return
       end
       b.label:SetTextColor(1, 1, 1)
       b.label:SetText(label .. " " .. (on and "켜짐" or "꺼짐"))
-      if on then Solid(b.bg, 0.045, 0.32, 0.26, 1) else Solid(b.bg, 0.055, 0.085, 0.10, 1) end
+      if on then Solid(b.bg, 0.26, 0.25, 0.24, 1) else Solid(b.bg, 0.13, 0.13, 0.145, 1) end
     end
     b:SetScript("OnClick", function()
       if field == "partyShare" and frame and frame.sameOk == false then
@@ -1205,7 +1206,7 @@ local function Build()
     row:SetPoint("TOPLEFT", f, "TOPLEFT", 14, -256 - (i - 1) * 24)
     row.bg = row:CreateTexture(nil, "BACKGROUND")
     row.bg:SetAllPoints()
-    Solid(row.bg, 0.02, 0.035, 0.042, 1)
+    Solid(row.bg, 0.055, 0.055, 0.063, 1)
     local function Col(k, idx, just)
       local fs = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
       fs:SetPoint("LEFT", row, "LEFT", xs[idx] + 4, 0)

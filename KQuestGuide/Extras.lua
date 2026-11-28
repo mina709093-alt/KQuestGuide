@@ -77,7 +77,7 @@ local function NearLines(g, steps)
     out[#out + 1] = "  [" .. (KIND_KO[s.kind] or "이동") .. "] " .. name
       .. string.format(" (%d야드)", math.floor(d + 0.5))
   end
-  if #out > 0 then table.insert(out, 1, "|cff10d0a0근처에서 같이 할 일|r") end
+  if #out > 0 then table.insert(out, 1, "|cffb8b3a8근처에서 같이 할 일|r") end
   return out
 end
 
@@ -104,7 +104,7 @@ local function LeaveLines()
     if (a == 0) ~= (b == 0) then return b == 0 end
     return a < b
   end)
-  out[#out + 1] = "|cff10d0a0진행 중 퀘스트 제출 지역|r"
+  out[#out + 1] = "|cffb8b3a8진행 중 퀘스트 제출 지역|r"
   for i = 1, math.min(3, #order) do
     local key = order[i]
     local b = byMap[key]
@@ -147,7 +147,7 @@ local function HearthLine()
     left = math.max(0, start + dur - GetTime())
   end
   local st = left > 0 and string.format("%d분 뒤 사용 가능", math.ceil(left / 60)) or "지금 사용 가능"
-  return "|cff6bb8d6귀환석: " .. home .. " (" .. st .. ")|r"
+  return "|cff7db8ff귀환석: " .. home .. " (" .. st .. ")|r"
 end
 
 function K.ExtraLines(g)

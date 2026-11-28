@@ -122,7 +122,7 @@ local function ShowAsk(msg, qids)
     ask:SetPoint("TOP", 0, -160)
     ask:SetFrameStrata("DIALOG")
     ask:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8x8", edgeFile = "Interface\\Buttons\\WHITE8x8", edgeSize = 1 })
-    ask:SetBackdropColor(0.035, 0.055, 0.065, 0.96)
+    ask:SetBackdropColor(0.078, 0.078, 0.090, 0.96)
     ask:SetBackdropBorderColor(0, 0, 0, 1)
     ask.text = ask:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
     ask.text:SetPoint("TOP", 0, -14)
@@ -133,6 +133,7 @@ local function ShowAsk(msg, qids)
     local no = CreateFrame("Button", nil, ask, "UIPanelButtonTemplate")
     no:SetSize(100, 24); no:SetPoint("BOTTOMLEFT", ask, "BOTTOM", 6, 12); no:SetText("아니요")
     no:SetScript("OnClick", function() ask:Hide() end)
+    if KQG.Skin then KQG.Skin.FlatButton(yes) KQG.Skin.FlatButton(no) KQG.Skin.TopLine(ask, nil, 2, 1) end
     tinsert(UISpecialFrames, "KQGNoQuestAsk")
   end
   ask.qids = qids

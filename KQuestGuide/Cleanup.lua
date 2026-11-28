@@ -22,12 +22,12 @@ local SRC_QUESTIE = "Questie 데이터베이스 (실시간 조회)"
 local SRC_LOG = "게임 퀘스트 목록"
 
 -- 상수 스타일 색 (KQuestGuide.lua와 같은 값)
-local C_TEXT = { 0.93, 0.94, 0.96 }
-local C_MUTED = { 0.55, 0.60, 0.63 }
-local C_ACCENT = { 0.063, 0.816, 0.627 }
-local C_SEL = { 0.045, 0.32, 0.26 }
-local C_BG = { 0.035, 0.055, 0.065 }
-local C_BTN = { 0.055, 0.085, 0.10 }
+local C_TEXT = { 0.949, 0.933, 0.902 }
+local C_MUTED = { 0.55, 0.51, 0.45 }
+local C_ACCENT = { 0.72, 0.70, 0.66 }
+local C_SEL = { 0.26, 0.25, 0.24 }
+local C_BG = { 0.078, 0.078, 0.090 }
+local C_BTN = { 0.13, 0.13, 0.145 }
 local C_WARN = { 1.0, 0.45, 0.35 }
 local C_DUNGEON = { 1.0, 0.70, 0.30 }  -- (던전) 표시
 
@@ -348,7 +348,7 @@ local function FlatButton(parent, text, w, primary, fn)
   b.bg = b:CreateTexture(nil, "BACKGROUND")
   b.bg:SetAllPoints()
   local base = primary and C_SEL or C_BTN
-  local hover = primary and { 0.06, 0.40, 0.32 } or { 0.08, 0.12, 0.14 }
+  local hover = primary and { 0.34, 0.33, 0.31 } or { 0.18, 0.18, 0.20 }
   Solid(b.bg, base[1], base[2], base[3], 1)
   b.label = b:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
   b.label:SetPoint("CENTER")
@@ -431,6 +431,7 @@ local function BuildFrame()
   f.line = f:CreateTexture(nil, "BORDER")
   f.line:SetPoint("TOPLEFT") f.line:SetPoint("TOPRIGHT") f.line:SetHeight(2)
   Solid(f.line, C_ACCENT[1], C_ACCENT[2], C_ACCENT[3], 1)
+  if KQG.Skin then KQG.Skin.TopLine(f, f.line, 2, 0) end
   if UISpecialFrames then table.insert(UISpecialFrames, "KQGCleanupFrame") end
 
   local title = f:CreateFontString(nil, "OVERLAY", "GameFontNormal")
@@ -675,7 +676,7 @@ local function BuildLogBtn()
   end)
   b:SetScript("OnClick", function() KQG.CleanupOpen() end)
   b:SetScript("OnEnter", function(self)
-    Solid(self.bg, 0.08, 0.12, 0.14, 0.95)
+    Solid(self.bg, 0.18, 0.18, 0.20, 0.95)
     GameTooltip:SetOwner(self, "ANCHOR_BOTTOMLEFT")
     GameTooltip:AddLine("퀘스트 정리 (KQuestGuide)", 1, 1, 1)
     GameTooltip:AddLine("더 이상 쓸모없는 회색 퀘스트를 골라 포기합니다. 확인 창이 먼저 열립니다.", C_TEXT[1], C_TEXT[2], C_TEXT[3], true)

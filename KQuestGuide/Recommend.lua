@@ -358,12 +358,12 @@ end
 ---------------------------------------------------------------------------
 local FONT = "Interface\\AddOns\\KQuestGuide\\fonts\\MaruBuri-Regular.ttf"
 local FONT_B = "Interface\\AddOns\\KQuestGuide\\fonts\\MaruBuri-Bold.ttf"
-local C_TEXT = { 0.93, 0.94, 0.96 }
-local C_MUTED = { 0.55, 0.60, 0.63 }
-local C_ACCENT = { 0.063, 0.816, 0.627 }
-local C_SEL = { 0.045, 0.32, 0.26 }
-local C_BG = { 0.035, 0.055, 0.065 }
-local C_DONE = { 0.18, 0.64, 0.42 }
+local C_TEXT = { 0.949, 0.933, 0.902 }
+local C_MUTED = { 0.55, 0.51, 0.45 }
+local C_ACCENT = { 0.72, 0.70, 0.66 }
+local C_SEL = { 0.26, 0.25, 0.24 }
+local C_BG = { 0.078, 0.078, 0.090 }
+local C_DONE = { 0.24, 0.50, 0.30 }
 local C_GOLD = { 1.0, 0.82, 0.0 }
 local W, H, LEFT_W, ROW_H, LROWS, SROW_H = 820, 560, 360, 36, 12, 20
 local SRC_LINE = "목록: 직접 고름 · 조건·연계: QuestieDB · 가방 칸 수: 게임 테이블 · 위치: KQuestGuide 자료, 없으면 Questie"
@@ -396,12 +396,12 @@ local QSTATE_TEXT = {
 -- 꼬리표 색 (열쇠·입장은 금색, 기간한정은 주황 등)
 local TAG_COLOR = {
   ["열쇠"] = "|cffffd200", ["입장"] = "|cffffd200", ["지름길"] = "|cffffd200", ["공격대"] = "|cffff8c40",
-  ["탈것"] = "|cff10d0a0", ["장비"] = "|cff4db8e0", ["기간한정"] = "|cffff8c40", ["평판 필요"] = "|cffc080ff",
-  ["직업 전용"] = "|cffe0c070", ["재료 필요"] = "|cffb0b8bc", ["숨은 연계"] = "|cff10d0a0", ["Forever 신규"] = "|cff80c8ff",
+  ["탈것"] = "|cffb8b3a8", ["장비"] = "|cff4db8e0", ["기간한정"] = "|cffff8c40", ["평판 필요"] = "|cffc080ff",
+  ["직업 전용"] = "|cffe0c070", ["재료 필요"] = "|cffc2b59e", ["숨은 연계"] = "|cffb8b3a8", ["Forever 신규"] = "|cff80c8ff",
 }
 local function TagText(e)
   local t = {}
-  for _, g in ipairs(e.tags or {}) do t[#t + 1] = (TAG_COLOR[g] or "|cffb0b8bc") .. "[" .. g .. "]|r" end
+  for _, g in ipairs(e.tags or {}) do t[#t + 1] = (TAG_COLOR[g] or "|cffc2b59e") .. "[" .. g .. "]|r" end
   for _, r in ipairs(MyRewards(e)) do
     if r.check then t[#t + 1] = "|cffff6060[게임 확인 필요]|r" break end
   end
@@ -480,7 +480,7 @@ local function RenderLeft()
   for _, b in ipairs(win.tabs) do
     local all, done = CountTab(b.cat)
     b.label:SetText(b.title .. " " .. (all - done))
-    if b.cat == r.tab then Solid(b.bg, C_SEL[1], C_SEL[2], C_SEL[3], 1) else Solid(b.bg, 0.055, 0.085, 0.10, 1) end
+    if b.cat == r.tab then Solid(b.bg, C_SEL[1], C_SEL[2], C_SEL[3], 1) else Solid(b.bg, 0.13, 0.13, 0.145, 1) end
   end
   win.bDone.label:SetText(r.showDone and "완료 숨기기" or "완료 보기")
   win.more:SetText(#list > LROWS and string.format("%d~%d / %d (마우스 휠)", offL + 1, math.min(#list, offL + LROWS), #list) or "")
@@ -601,7 +601,7 @@ local function Btn(parent, text, w, fn)
   b:SetSize(w, 22)
   b.bg = b:CreateTexture(nil, "BACKGROUND")
   b.bg:SetAllPoints()
-  Solid(b.bg, 0.055, 0.085, 0.10, 1)
+  Solid(b.bg, 0.13, 0.13, 0.145, 1)
   b.label = SetF(b:CreateFontString(nil, "OVERLAY"), 11)
   b.label:SetPoint("CENTER")
   b.label:SetTextColor(C_TEXT[1], C_TEXT[2], C_TEXT[3])
@@ -630,6 +630,7 @@ local function Build()
   local top = win:CreateTexture(nil, "BORDER")
   top:SetPoint("TOPLEFT") top:SetPoint("TOPRIGHT") top:SetHeight(2)
   Solid(top, C_ACCENT[1], C_ACCENT[2], C_ACCENT[3], 1)
+  if KQG.Skin then KQG.Skin.TopLine(win, top, 2, 0) end
   local split = win:CreateTexture(nil, "BORDER")
   split:SetPoint("TOPLEFT", LEFT_W, -66) split:SetPoint("BOTTOMLEFT", LEFT_W, 28) split:SetWidth(1)
   Solid(split, 1, 1, 1, 0.08)

@@ -666,7 +666,7 @@ local function Rounded(b, r, g, bl, a)
       tile = false, edgeSize = 1,
     })
     b:SetBackdropColor(r, g, bl, a or 1)
-    b:SetBackdropBorderColor(0.20, 0.25, 0.28, 1)
+    b:SetBackdropBorderColor(0.20, 0.20, 0.22, 1)
   elseif b.bgtex then
     b.bgtex:SetTexture("Interface\\Buttons\\WHITE8X8")
     b.bgtex:SetVertexColor(r, g, bl, a or 1)
@@ -702,6 +702,7 @@ local function MakeBtn(parent, text, w, x, y, fn)
   b:SetPoint("BOTTOMLEFT", parent, "BOTTOMLEFT", x, y)
   b:SetText(text)
   b:SetScript("OnClick", fn)
+  if KQG.Skin then KQG.Skin.FlatButton(b) end   -- (0.41.0)
   return b
 end
 
@@ -736,12 +737,13 @@ local function BuildGear()
       edgeFile = "Interface\\Buttons\\WHITE8X8",
       tile = false, edgeSize = 1,
     })
-    f:SetBackdropColor(0.035, 0.055, 0.065, 0.92)
+    f:SetBackdropColor(0.078, 0.078, 0.090, 0.92)
     f:SetBackdropBorderColor(0, 0, 0, 1)
   end
   local title = f:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
   title:SetPoint("TOPLEFT", f, "TOPLEFT", 18, -16)
   title:SetText("장비 업그레이드 추천")
+  if KQG.Skin then KQG.Skin.Title(title, 16) KQG.Skin.TopLine(f, nil, 2, 1) end   -- (0.41.0)
   f.count = f:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
   f.count:SetPoint("TOPRIGHT", f, "TOPRIGHT", -18, -44)
   f.empty = f:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
@@ -856,8 +858,8 @@ local function BuildGear()
     sb.thumb = sb:CreateTexture(nil, "OVERLAY")
     sb.thumb:SetWidth(12)
     sb.thumb:SetHeight(40)
-    if sb.thumb.SetColorTexture then sb.thumb:SetColorTexture(0.045, 0.32, 0.26, 1)
-    else sb.thumb:SetTexture("Interface\\Buttons\\WHITE8X8") sb.thumb:SetVertexColor(0.045, 0.32, 0.26, 1) end
+    if sb.thumb.SetColorTexture then sb.thumb:SetColorTexture(0.26, 0.25, 0.24, 1)
+    else sb.thumb:SetTexture("Interface\\Buttons\\WHITE8X8") sb.thumb:SetVertexColor(0.26, 0.25, 0.24, 1) end
     sb:SetThumbTexture(sb.thumb)
     sb:SetMinMaxValues(0, 1)
     sb:SetValueStep(1)
@@ -879,7 +881,7 @@ local function BuildGear()
   local x = RoundButton(f, "X", 22, 22, { 0.35, 0.12, 0.12 }, { 0.70, 0.18, 0.18 }, function() f:Hide() end)
   x:SetPoint("TOPRIGHT", f, "TOPRIGHT", -10, -10)
   -- 역할 선택 콤보
-  local rb = RoundButton(f, "", 250, 22, { 0.02, 0.035, 0.042 }, { 0.08, 0.12, 0.14 }, function()
+  local rb = RoundButton(f, "", 250, 22, { 0.055, 0.055, 0.063 }, { 0.18, 0.18, 0.20 }, function()
     if f.menu:IsShown() then f.menu:Hide() else f.menu:Show() end
   end)
   rb:SetPoint("TOPLEFT", f, "TOPLEFT", 16, -38)
@@ -897,7 +899,7 @@ local function BuildGear()
     menu:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8X8", edgeFile = "Interface\\Buttons\\WHITE8X8",
       tile = false, edgeSize = 1 })
     menu:SetBackdropBorderColor(0, 0, 0, 1)
-    menu:SetBackdropColor(0.02, 0.035, 0.042, 1)
+    menu:SetBackdropColor(0.055, 0.055, 0.063, 1)
   end
   for i, o in ipairs(opts) do
     local ob = CreateFrame("Button", nil, menu)

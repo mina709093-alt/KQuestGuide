@@ -3,7 +3,7 @@
 --
 -- 하는 일: 지금 있는 지역에서 "받을 수 있는 퀘스트"와 "제출할 퀘스트"를 가까운 순서로 보여 주고,
 --          다음 목적지 방향을 화살표로 알려 줍니다. 퀘스트 이름/NPC/지역은 모두 한글입니다.
--- 명령어: /kqg (창 열기/닫기)  /kqg 던전  /kqg 추천  /kqg 기록  /kqg 수집  /kqg skip  /kqg back  /kqg arrow  /kqg waypoint  /kqg gray  /kqg gray chain  /kqg 자동기준  /kqg 동선  /kqg 미리받기  /kqg 정리  /kqg 책  /kqg minimap  /kqg gear  /kqg plan  /kqg debug
+-- 명령어: /kqg (창 열기/닫기)  /kqg 던전  /kqg 추천  /kqg 기록  /kqg 수집  /kqg skip  /kqg back  /kqg arrow  /kqg waypoint  /kqg gray  /kqg gray chain  /kqg 자동기준  /kqg 동선  /kqg 보기  /kqg 미리받기  /kqg 정리  /kqg 책  /kqg minimap  /kqg gear  /kqg plan  /kqg debug
 
 local Q = KQG_DATA or {}
 local MAP = KQG_MAP or {}
@@ -934,7 +934,7 @@ BuildPlan = function(level, m)
     if first and first.map and first.map ~= m then
       local tr = MkStep("travel", "TRAVELING_TO_PREREQUISITE_REGION", "ptravel" .. t.qid, { chain[1] }, first.loc)
       tr.chain = { target = t.qid, map = t.map, idx = 0, total = #chain - 1 }
-      tr.title = "|cffe0701f[이동]|r " .. MapName(first.map) .. "(으)로 이동 (선행 퀘스트: " .. QName(t.qid) .. ")"
+      tr.title = "|cfff2b851[이동]|r " .. MapName(first.map) .. "(으)로 이동 (선행 퀘스트: " .. QName(t.qid) .. ")"
       tr.where = Guide.Travel("교통수단 정보가 없어 직접 이동하세요. 비행경로/배를 추천하지 않습니다.")
       Add(tr)
     end
@@ -958,7 +958,7 @@ BuildPlan = function(level, m)
       if Guide.HasXY(tl) then
         local rt = MkStep("travel", "RETURNING_TO_TARGET_REGION", "pret" .. t.qid, { t.qid }, tl)
         rt.chain = { target = t.qid, map = t.map, idx = -1, total = chain and (#chain - 1) or 0 }
-        rt.title = "|cffe0701f[복귀]|r " .. MapName(t.map) .. "(으)로 돌아가 " .. QName(t.qid) .. " 수락"
+        rt.title = "|cfff2b851[복귀]|r " .. MapName(t.map) .. "(으)로 돌아가 " .. QName(t.qid) .. " 수락"
         rt.where = Guide.Travel("교통수단 정보가 없어 직접 이동하세요.")
         Add(rt)
       end
@@ -1248,7 +1248,7 @@ BuildPlan = function(level, m)
       end
       if bestq then
         local g = MkStep("travel", "MOVING_TO_NEXT_REGION", "region" .. target, { bestq }, Q[bestq][F_START])
-        g.title = "|cffe0701f[다음 지역]|r " .. MapName(target) .. "(으)로 이동"
+        g.title = "|cfff2b851[다음 지역]|r " .. MapName(target) .. "(으)로 이동"
         g.where = "이 지역의 퀘스트를 모두 마쳤습니다." .. (pending > 0 and (" (진행 중 퀘스트 " .. pending .. "개는 다른 지역에서 제출/수행)") or "")
           .. " " .. Guide.Travel("교통수단 정보가 없어 직접 이동하세요.")
         Add(g)
@@ -1317,7 +1317,7 @@ local function Compute()
     db.planTarget = nil
     prevSteps = {}
     -- 화살표·SPF 안내는 단계 key가 바뀌므로 다음 UpdateArrow에서 새로 걸린다 (지역 이동 때 spfNext도 이미 0)
-    Print("|cff4a9fc7[기준 지역]|r 추천 지역 " .. MapName(m) .. "에 도착해서 이 지역을 새 기준으로 안내합니다. (끄기: /kqg 자동기준)")
+    Print("|cff7db8ff[기준 지역]|r 추천 지역 " .. MapName(m) .. "에 도착해서 이 지역을 새 기준으로 안내합니다. (끄기: /kqg 자동기준)")
   end
   if anchorMap then m = anchorMap end
   steps, progress, suggestions, locked, noloc = {}, {}, {}, {}, {}
@@ -1638,21 +1638,21 @@ end
 
 local function StepTitle(g)
   -- (0.33.0) 파티 모드: 이 단계가 필요한 파티원 이름 (KQG.PartyNeed가 g.need에 넣음)
-  local need = (g.need and g.need ~= "") and (" |cff4a9fc7필요: " .. g.need .. "|r") or ""
+  local need = (g.need and g.need ~= "") and (" |cff7db8ff필요: " .. g.need .. "|r") or ""
   if g.title then return g.title .. need end
   local first = Q[g.quests[1]] or { [F_NAME] = QName(g.quests[1]) }
   local more = #g.quests - 1
   local tag
-  if g.kind == "turnin" then tag = "|cff2fa26a[제출]|r "
-  elseif g.kind == "doing" then tag = "|cff2f86c8[수행]|r "
-  else tag = "|cffd18a00[수락]|r " end
-  if g.chain then tag = tag .. "|cff4a9fc7[연계]|r " end
-  if g.prepick then tag = tag .. "|cff10d0a0[미리 받기]|r " end
-  if g.planned then tag = tag .. "|cffa4abb6(수락 후)|r " end   -- (0.39.0) 아직 안 받은 퀘스트의 목표·제출
+  if g.kind == "turnin" then tag = "|cff8cd98c[제출]|r "
+  elseif g.kind == "doing" then tag = "|cff7db8ff[수행]|r "
+  else tag = "|cfff2b851[수락]|r " end
+  if g.chain then tag = tag .. "|cff7db8ff[연계]|r " end
+  if g.prepick then tag = tag .. "|cffb8b3a8[미리 받기]|r " end
+  if g.planned then tag = tag .. "|cffc2b59e(수락 후)|r " end   -- (0.39.0) 아직 안 받은 퀘스트의 목표·제출
   local t = tag .. first[F_NAME]
   if more > 0 then t = t .. " 외 " .. more .. "개" end
   for _, id in ipairs(g.quests) do
-    if logElite[id] then t = t .. " |cffe0701f[정예]|r" break end
+    if logElite[id] then t = t .. " |cfff2b851[정예]|r" break end
   end
   return t .. need
 end
@@ -1942,7 +1942,7 @@ local function ChainBadge(g)
   -- (0.29.0) 미리 받기: 다음 지역 퀘스트의 선행이거나 안내 퀘스트
   local pp = g and g.prepick
   if pp then
-    return "|cff10d0a0◆ 미리 받기|r  " .. MapName(pp.map) .. "의 |cffffffff「" .. QName(pp.target) .. "」|r"
+    return "|cffb8b3a8◆ 미리 받기|r  " .. MapName(pp.map) .. "의 |cffffffff「" .. QName(pp.target) .. "」|r"
       .. (pp.why == "bc" and "(으)로 안내하는 퀘스트입니다." or "를 열려면 먼저 해야 하는 퀘스트입니다.")
       .. " 이 지역을 떠나기 전에 받아 가세요"
   end
@@ -1951,11 +1951,11 @@ local function ChainBadge(g)
   local target = "|cffffffff「" .. QName(c.target) .. "」|r"
   local zone = MapName(c.map)
   if c.idx and c.idx > 0 then
-    return "|cff4a9fc7◆ 연계 퀘스트|r  " .. zone .. "의 " .. target .. "를 열기 위해 먼저 해야 합니다 (" .. c.total .. "개 중 " .. c.idx .. "번째)"
+    return "|cff7db8ff◆ 연계 퀘스트|r  " .. zone .. "의 " .. target .. "를 열기 위해 먼저 해야 합니다 (" .. c.total .. "개 중 " .. c.idx .. "번째)"
   elseif c.idx == 0 then
-    return "|cff4a9fc7◆ 연계 퀘스트|r  " .. zone .. "의 " .. target .. "를 열려면 다른 지역의 선행 퀘스트를 먼저 해야 합니다"
+    return "|cff7db8ff◆ 연계 퀘스트|r  " .. zone .. "의 " .. target .. "를 열려면 다른 지역의 선행 퀘스트를 먼저 해야 합니다"
   end
-  return "|cff4a9fc7◆ 연계 퀘스트 완료|r  " .. zone .. "로 돌아가 " .. target .. "를 수락합니다"
+  return "|cff7db8ff◆ 연계 퀘스트 완료|r  " .. zone .. "로 돌아가 " .. target .. "를 수락합니다"
 end
 
 local function ChainText(g)
@@ -1968,9 +1968,20 @@ end
 
 local function Refresh()
   if not frame or not frame:IsShown() then return end
+  -- (0.41.0) 간단 보기 (Hud.lua). 오류가 나면 이번 접속 동안 예전 화면으로 돌아갑니다.
+  if KQG.HudRender and db.view ~= "full" and not Guide.hudBroken then
+    local okH, eH = pcall(KQG.HudRender, frame, Guide.Hud)
+    if okH then return end
+    Guide.hudBroken = true
+    ReportBug("창", eH)
+  end
+  if KQG.HudLeave then
+    local okL, left = pcall(KQG.HudLeave, frame)
+    if okL and left then UpdateBugButton() end
+  end
   local locText = "현재 위치: " .. (curMap and MapName(curMap) or "알 수 없음")
   if anchorMap and curMap and anchorMap ~= curMap then
-    locText = locText .. "\n|cff4a9fc7기준 지역: " .. MapName(anchorMap) .. "|r (갱신 버튼으로 바꿈)"
+    locText = locText .. "\n|cff7db8ff기준 지역: " .. MapName(anchorMap) .. "|r (갱신 버튼으로 바꿈)"
   end
   local evl = zoneEval.level
   local evcol = "ffaaaaaa"
@@ -1983,22 +1994,22 @@ local function Refresh()
     else evcol = "ff2fa26a" end                                      -- 적정: 초록
   end
   local ct = "지역 평가: |c" .. evcol .. zoneEval.text .. "|r"
-  if levelZone then ct = ct .. "\n추천 이동 지역: |cffe0701f" .. MapName(levelZone) .. "|r" end
+  if levelZone then ct = ct .. "\n추천 이동 지역: |cfff2b851" .. MapName(levelZone) .. "|r" end
   if KQG.PartyNote then
     local pn = KQG.PartyNote()
     if pn then ct = ct .. "\n" .. pn end
   end
   frame.zone:SetText(locText .. "\n" .. ct)
   if levelZone then
-    frame.banner:SetText("|cffe0701f[지역 이동 추천]|r\n현재 지역의 적정 레벨 퀘스트가 부족합니다.\n" .. MapName(levelZone) .. "(으)로 이동하면 더 효율적인 레벨업이 가능합니다.")
+    frame.banner:SetText("|cfff2b851[지역 이동 추천]|r\n현재 지역의 적정 레벨 퀘스트가 부족합니다.\n" .. MapName(levelZone) .. "(으)로 이동하면 더 효율적인 레벨업이 가능합니다.")
   elseif evl == "ok" then
-    frame.banner:SetText("|cff2fa26a[현재 지역 진행 추천]|r\n현재 지역에서 수행할 수 있는 퀘스트가 충분합니다.\n현재 지역의 퀘스트를 계속 진행하세요.")
+    frame.banner:SetText("|cff8cd98c[현재 지역 진행 추천]|r\n현재 지역에서 수행할 수 있는 퀘스트가 충분합니다.\n현재 지역의 퀘스트를 계속 진행하세요.")
   elseif evl == "mid" then
-    frame.banner:SetText("|cffc98a00[현재 지역 진행 추천]|r\n현재 지역에서 진행할 수 있는 퀘스트가 있습니다.\n남은 퀘스트를 마무리하세요.")
+    frame.banner:SetText("|cfff2b851[현재 지역 진행 추천]|r\n현재 지역에서 진행할 수 있는 퀘스트가 있습니다.\n남은 퀘스트를 마무리하세요.")
   elseif evl == "nodata" then
-    frame.banner:SetText("|cffa4abb6[데이터 부족]|r\n이 지역의 퀘스트 데이터가 없거나 지도 연결이 안 됩니다.\n퀘스트가 없다는 뜻은 아닙니다.")
+    frame.banner:SetText("|cffc2b59e[데이터 부족]|r\n이 지역의 퀘스트 데이터가 없거나 지도 연결이 안 됩니다.\n퀘스트가 없다는 뜻은 아닙니다.")
   elseif evl == "low" then
-    frame.banner:SetText("|cffe0701f[현재 지역 퀘스트 부족]|r\n현재 지역에서 수행할 퀘스트가 적습니다.\n더 나은 이동 지역은 아직 찾지 못했습니다.")
+    frame.banner:SetText("|cfff2b851[현재 지역 퀘스트 부족]|r\n현재 지역에서 수행할 퀘스트가 적습니다.\n더 나은 이동 지역은 아직 찾지 못했습니다.")
   else
     frame.banner:SetText("")
   end
@@ -2023,7 +2034,7 @@ local function Refresh()
       for _, id in ipairs(g.quests or {}) do if not inLog[id] then same = false end end
       if not same then
         local npc = (g.loc and g.loc[6] and g.loc[6] ~= "") and g.loc[6] or "목표 지점"
-        local nm = "|cff4a9fc7" .. g.who .. "|r"
+        local nm = "|cff7db8ff" .. g.who .. "|r"
         local act
         if g.kind == "accept" then act = nm .. "(이)가 " .. npc .. "에게 퀘스트를 수락하러 가는 중"
         elseif g.kind == "turnin" then act = nm .. "(이)가 " .. npc .. "에게 퀘스트를 제출하러 가는 중"
@@ -2032,7 +2043,7 @@ local function Refresh()
         lines[#lines + 1] = act
       end
     end
-    lines[#lines + 1] = "|cff6bb8d6현재 상태: " .. (STATE_KO[stt] or stt) .. "|r"
+    lines[#lines + 1] = "|cff7db8ff현재 상태: " .. (STATE_KO[stt] or stt) .. "|r"
     if g.kind ~= "travel" then
       for i = 1, math.min(3, #g.quests) do lines[#lines + 1] = QName(g.quests[i]) end
       if #g.quests > 3 then lines[#lines + 1] = "..." end
@@ -2058,15 +2069,15 @@ local function Refresh()
     end
     for _, id in ipairs(g.quests) do
       if logElite[id] then
-        lines[#lines + 1] = "|cffe0701f정예 퀘스트 - 파티 진행 필수|r"
-        brief[#brief + 1] = "|cffe0701f정예 퀘스트 - 파티 진행 필수|r"
+        lines[#lines + 1] = "|cfff2b851정예 퀘스트 - 파티 진행 필수|r"
+        brief[#brief + 1] = "|cfff2b851정예 퀘스트 - 파티 진행 필수|r"
         break
       end
     end
     local ct = (g.kind == "accept" and not g.title) and ChainText(g) or nil
-    if ct then lines[#lines + 1] = "|cff6bb8d6" .. ct .. "|r" end
+    if ct then lines[#lines + 1] = "|cff7db8ff" .. ct .. "|r" end
     local nl = (g.kind ~= "travel") and NextLine(g) or nil
-    if nl then lines[#lines + 1] = "|cff6bb8d6" .. nl .. "|r" end
+    if nl then lines[#lines + 1] = "|cff7db8ff" .. nl .. "|r" end
     if KQG.ExtraLines then
       local okX, ex = pcall(KQG.ExtraLines, g)
       if okX and type(ex) == "table" then for _, l in ipairs(ex) do lines[#lines + 1] = l end end
@@ -2107,14 +2118,14 @@ local function Refresh()
         idx = idx + 1
         local row = rr[idx]
         row.used, row.head = true, true
-        row.text:SetText("|cff6bb8d6" .. gr.name .. "|r  |cffa4abb6" .. #gr.items .. "개|r")
+        row.text:SetText("|cff7db8ff" .. gr.name .. "|r  |cffc2b59e" .. #gr.items .. "개|r")
         row.sub:SetText("")
         for _, it in ipairs(gr.items) do
           if idx < #rr then
             idx = idx + 1
             local qr = rr[idx]
             qr.used, qr.qid = true, it.qid
-            qr.text:SetText((it.next and "|cff10d0a0[연계]|r " or "|cffa4abb6[종료]|r ") .. QName(it.qid))
+            qr.text:SetText((it.next and "|cffb8b3a8[연계]|r " or "|cffc2b59e[종료]|r ") .. QName(it.qid))
             local sub = it.npc and it.npc ~= "" and ("제출: " .. it.npc) or "제출 NPC 위치 모름"
             if it.next then sub = sub .. "  /  다음: " .. QName(it.next) end
             qr.sub:SetText(sub)
@@ -2146,8 +2157,8 @@ local function Refresh()
     local qid = planDeferred[i]
     if qid then
       row.qid = qid
-      row.text:SetText("|cffa4abb6[보류]|r " .. QName(qid) .. " (Lv" .. tostring(Q[qid][F_LVL] or "?") .. ")" .. (logElite[qid] and " |cffe0701f[정예]|r" or ""))
-      row.sub:SetText(logElite[qid] and "|cffe0701f정예 퀘스트 (파티 진행 필수)|r  누르면 지금 진행" or "레벨이 오른 뒤 권장  누르면 지금 진행")
+      row.text:SetText("|cffc2b59e[보류]|r " .. QName(qid) .. " (Lv" .. tostring(Q[qid][F_LVL] or "?") .. ")" .. (logElite[qid] and " |cfff2b851[정예]|r" or ""))
+      row.sub:SetText(logElite[qid] and "|cfff2b851정예 퀘스트 (파티 진행 필수)|r  누르면 지금 진행" or "레벨이 오른 뒤 권장  누르면 지금 진행")
     else
       row.qid = nil
     end
@@ -2163,7 +2174,7 @@ local function Refresh()
       local st0 = fr and fr[F_START]
       local nm = st0 and st0[6] or "?"
       local zn = L.map and (" / " .. MapName(L.map)) or ""
-      row.text:SetText("|cff6bb8d6[선행]|r " .. QName(L.quest) .. " (Lv" .. tostring(Q[L.quest][F_LVL] or "?") .. ")")
+      row.text:SetText("|cff7db8ff[선행]|r " .. QName(L.quest) .. " (Lv" .. tostring(Q[L.quest][F_LVL] or "?") .. ")")
       row.sub:SetText("먼저 " .. QName(L.first) .. " (" .. nm .. zn .. ") 외 " .. (#L.chain - 1) .. "단계  누르면 안내")
     else
       row.L = nil
@@ -2173,15 +2184,15 @@ local function Refresh()
   -- 선행 필요 / 진행 중 / 추천 지역
   local lines = {}
   if #planHist > 0 then
-    table.insert(lines, "|cffa4abb6완료한 단계|r")
-    for i = #planHist, 1, -1 do table.insert(lines, " |cff2fa26a✓|r " .. StepTitle(planHist[i])) end
+    table.insert(lines, "|cffc2b59e완료한 단계|r")
+    for i = #planHist, 1, -1 do table.insert(lines, " |cff8cd98c✓|r " .. StepTitle(planHist[i])) end
   end
   if #noloc > 0 then
-    table.insert(lines, "|cffa4abb6목표 위치 데이터 없음 (직접 확인)|r")
+    table.insert(lines, "|cffc2b59e목표 위치 데이터 없음 (직접 확인)|r")
     for i = 1, math.min(3, #noloc) do table.insert(lines, " - " .. QName(noloc[i])) end
   end
   if #suggestions > 0 then
-    table.insert(lines, "|cffa4abb6이동 후보 지역 (보조 안내)|r")
+    table.insert(lines, "|cffc2b59e이동 후보 지역 (보조 안내)|r")
     for _, z in ipairs(suggestions) do
       table.insert(lines, " - " .. MapName(z.map) .. " (" .. z.n .. ")")
     end
@@ -2302,11 +2313,11 @@ local function PlanCommand(arg)
   end
 end
 
-local C_TEXT = { 0.93, 0.94, 0.96 }
-local C_MUTED = { 0.55, 0.60, 0.63 }
+local C_TEXT = { 0.949, 0.933, 0.902 }
+local C_MUTED = { 0.55, 0.51, 0.45 }
 -- 상수 스타일 색 (상수팩 공통 색)
-local C_ACCENT = { 0.063, 0.816, 0.627 }
-local C_SEL = { 0.045, 0.32, 0.26 }
+local C_ACCENT = { 0.72, 0.70, 0.66 }
+local C_SEL = { 0.26, 0.25, 0.24 }
 local BG_ALPHA = 0.92
 
 local FONT_R = "Interface\\AddOns\\KQuestGuide\\fonts\\MaruBuri-Regular.ttf"
@@ -2336,10 +2347,13 @@ local function ApplyBg()
   if not f then return end
   -- 투명도 0%일 때 상수 스타일 기본 진하기
   local a = 1 - (db.transp or 0) / 100
-  Solid(f.bg, 0.035, 0.055, 0.065, BG_ALPHA * a)
+  Solid(f.bg, 0.078, 0.078, 0.090, BG_ALPHA * a)
   for _, e in ipairs(f.edges or {}) do Solid(e, 0, 0, 0, a) end
-  if f.accent then Solid(f.accent, C_ACCENT[1], C_ACCENT[2], C_ACCENT[3], a) end
-  if f.line then Solid(f.line, 0.20, 0.25, 0.28, a) end
+  if f.accent then
+    if KQG.Skin and f.accent.kqgPair then KQG.Skin.TopLineAlpha(f.accent, a) else Solid(f.accent, C_ACCENT[1], C_ACCENT[2], C_ACCENT[3], a) end
+  end
+  if f.line then Solid(f.line, 0.20, 0.20, 0.22, a) end
+  if KQG.HudApplyBg then pcall(KQG.HudApplyBg, f) end
 end
 
 local function ForceDeferred(qid)
@@ -2371,8 +2385,8 @@ local function FlatButton(parent, text, w, primary, fn)
   b:SetHeight(24)
   b.bg = b:CreateTexture(nil, "BACKGROUND")
   b.bg:SetAllPoints()
-  local base = primary and C_SEL or { 0.055, 0.085, 0.10 }
-  local hover = primary and { 0.06, 0.40, 0.32 } or { 0.08, 0.12, 0.14 }
+  local base = primary and C_SEL or { 0.13, 0.13, 0.145 }
+  local hover = primary and { 0.34, 0.33, 0.31 } or { 0.18, 0.18, 0.20 }
   Solid(b.bg, base[1], base[2], base[3], 1)
   b.label = b:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
   b.label:SetPoint("CENTER", b, "CENTER", 0, 0)
@@ -2416,6 +2430,7 @@ local PADX, CW = 14, 312
 LayoutFrame = function()
   local f = frame
   if not f then return end
+  if KQG.HudActive and KQG.HudActive(f) then return end   -- (0.41.0) 간단 보기 중
   local min = db.min and true or false
   f.toggle.label:SetText(min and "+" or "-")
   f.count:Hide()
@@ -2605,7 +2620,13 @@ LayoutFrame = function()
   if min then f.bDungeon:Hide() else f.bDungeon:Show() end
   if min then
     f.bSkip:Hide() f.bUndo:Hide() f.bRefresh:Hide() f.bClean:Hide() f.bGear:Hide() f.bParty:Hide() f.bRecommend:Hide()
+    if f.bSimple then f.bSimple:Hide() end
   else
+    if f.bSimple then
+      f.bSimple:Show()
+      f.bSimple:ClearAllPoints()
+      f.bSimple:SetPoint("BOTTOMRIGHT", f, "BOTTOMLEFT", PADX + CW, 12)
+    end
     f.bSkip:Hide() f.bUndo:Show() f.bRefresh:Show() f.bClean:Show() f.bGear:Show() f.bParty:Show() f.bRecommend:Show()
     f.bSkip:ClearAllPoints() f.bUndo:ClearAllPoints() f.bGear:ClearAllPoints() f.bParty:ClearAllPoints()
     f.bRecommend:ClearAllPoints()
@@ -2687,12 +2708,13 @@ local function ShowReport()
     f:SetScript("OnDragStop", function(s) s = s or this s:StopMovingOrSizing() end)
     local bg = f:CreateTexture(nil, "BACKGROUND")
     bg:SetAllPoints()
-    Solid(bg, 0.035, 0.055, 0.065, 1)
+    Solid(bg, 0.078, 0.078, 0.090, 1)
     local ac = f:CreateTexture(nil, "ARTWORK")
     ac:SetPoint("TOPLEFT", f, "TOPLEFT", 0, 0)
     ac:SetPoint("TOPRIGHT", f, "TOPRIGHT", 0, 0)
     ac:SetHeight(3)
-    Solid(ac, 0.90, 0.25, 0.22, 1)
+    Solid(ac, 0.93, 0.36, 0.30, 1)
+    if KQG.Skin then KQG.Skin.TopLine(f, ac, 2, 0) end
     local t = f:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
     t:SetPoint("TOPLEFT", f, "TOPLEFT", 14, -12)
     SetF(t, 15, true)
@@ -2763,6 +2785,11 @@ KQG.ShowReport = ShowReport
 
 UpdateBugButton = function()
   if not frame or not frame.bBug then return end
+  if KQG.HudActive and KQG.HudActive(frame) then   -- (0.41.0) 간단 보기는 머리의 "오류 n"으로 보여 줌
+    frame.bBug:Hide()
+    dirty = true
+    return
+  end
   if #bugs > 0 then
     local n = 0
     for _, b in ipairs(bugs) do n = n + b.count end
@@ -2771,6 +2798,56 @@ UpdateBugButton = function()
   else
     frame.bBug:Hide()
   end
+end
+
+-- (0.41.0) 간단 보기(Hud.lua)에 넘기는 값과 동작. 바뀌는 표는 함수로 읽습니다(새로 만들어지는 표가 있음).
+do
+  local function GuideToggle()
+    db.guideOff = not db.guideOff
+    db.guideOn = not db.guideOff
+    if not db.guideOff then spfKey, lastWpKey = nil, nil spfNext = 0 end
+    dirty = true
+    UpdateArrow()
+    Refresh()
+  end
+  Guide.Hud = {
+    FONT_R = FONT_R, FONT_B = FONT_B,
+    db = function() return db end,
+    steps = function() return steps end,
+    eval = function() return zoneEval end,
+    levelZone = function() return levelZone end,
+    curMap = function() return curMap end,
+    anchorMap = function() return anchorMap end,
+    deferred = function() return planDeferred end,
+    locked = function() return (planMode ~= "external") and locked or {} end,
+    progress = function() return progress end,
+    suggestions = function() return suggestions end,
+    elite = function(id) return logElite[id] and true or false end,
+    level = function(id) return Q[id] and Q[id][F_LVL] end,
+    qname = QName,
+    mapname = MapName,
+    title = StepTitle,
+    where = StepWhere,
+    chain = ChainBadge,
+    nextLine = NextLine,
+    eta = function(g) if g == steps[1] then return SPFEta(g) end end,
+    bugCount = function()
+      local n = 0
+      for _, b in ipairs(bugs) do n = n + b.count end
+      return n
+    end,
+    pin = function(key) pinned = key dirty = true end,
+    toggleGuide = GuideToggle,
+    skipStep = PlanSkip,
+    refreshQuests = RefreshQuests,
+    undo = UndoSkip,
+    forceDeferred = ForceDeferred,
+    goPrereq = GoPrereq,
+    report = ShowReport,
+    applyBg = ApplyBg,
+    setDirty = function() dirty = true end,
+    refresh = function() pcall(Refresh) end,
+  }
 end
 
 local function BuildFrame()
@@ -2814,12 +2891,13 @@ local function BuildFrame()
   f.bg = f:CreateTexture(nil, "BORDER")
   f.bg:SetPoint("TOPLEFT", f, "TOPLEFT", 1, -1)
   f.bg:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -1, 1)
-  Solid(f.bg, 0.035, 0.055, 0.065, 1)
+  Solid(f.bg, 0.078, 0.078, 0.090, 1)
   f.accent = f:CreateTexture(nil, "ARTWORK")
   f.accent:SetPoint("TOPLEFT", f, "TOPLEFT", 1, -1)
   f.accent:SetPoint("TOPRIGHT", f, "TOPRIGHT", -1, -1)
   f.accent:SetHeight(3)
   Solid(f.accent, C_ACCENT[1], C_ACCENT[2], C_ACCENT[3], 1)
+  if KQG.Skin then KQG.Skin.TopLine(f, f.accent, 2, 1) end   -- (0.41.0) 파랑→보라→주황 선
 
   local title = f:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
   title:SetPoint("TOPLEFT", f, "TOPLEFT", PADX, -12)
@@ -2847,10 +2925,10 @@ local function BuildFrame()
   f.bBug:SetPoint("RIGHT", f.toggle, "LEFT", -6, 0)
   do
     local bb = f.bBug
-    Solid(bb.bg, 0.72, 0.16, 0.14, 1)
+    Solid(bb.bg, 0.62, 0.24, 0.20, 1)
     bb.label:SetTextColor(1, 1, 1)
-    bb:SetScript("OnEnter", function() Solid(bb.bg, 0.88, 0.28, 0.24, 1) end)
-    bb:SetScript("OnLeave", function() Solid(bb.bg, 0.72, 0.16, 0.14, 1) end)
+    bb:SetScript("OnEnter", function() Solid(bb.bg, 0.80, 0.32, 0.27, 1) end)
+    bb:SetScript("OnLeave", function() Solid(bb.bg, 0.62, 0.24, 0.20, 1) end)
     bb:SetWidth(110)
   end
   f.bBug:Hide()
@@ -2868,7 +2946,7 @@ local function BuildFrame()
 
   f.line = f:CreateTexture(nil, "ARTWORK")
   f.line:SetHeight(1)
-  Solid(f.line, 0.20, 0.25, 0.28, 1)
+  Solid(f.line, 0.20, 0.20, 0.22, 1)
 
   -- 현재 단계 카드
   f.icon = f:CreateTexture(nil, "ARTWORK")
@@ -2900,9 +2978,9 @@ local function BuildFrame()
     row:SetHeight(34)
     row.hl = row:CreateTexture(nil, "BACKGROUND")
     row.hl:SetAllPoints()
-    Solid(row.hl, 0.063, 0.816, 0.627, 0)
-    row:SetScript("OnEnter", function() Solid(row.hl, 0.063, 0.816, 0.627, 0.22) end)
-    row:SetScript("OnLeave", function() Solid(row.hl, 0.063, 0.816, 0.627, 0) end)
+    Solid(row.hl, 0.72, 0.70, 0.66, 0)
+    row:SetScript("OnEnter", function() Solid(row.hl, 0.72, 0.70, 0.66, 0.22) end)
+    row:SetScript("OnLeave", function() Solid(row.hl, 0.72, 0.70, 0.66, 0) end)
     row.text = Dark(row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall"), 12)
     row.text:SetPoint("TOPLEFT", row, "TOPLEFT", 4, -2)
     row.text:SetWidth(CW - 8)
@@ -2929,7 +3007,7 @@ local function BuildFrame()
   f.lhead = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
   for _, fs in ipairs({ f.head, f.dhead, f.lhead }) do
     SetF(fs, 13, true)
-    fs:SetTextColor(0.90, 0.25, 0.22)
+    fs:SetTextColor(0.76, 0.71, 0.62)
   end
   f.ntoggle = IconButton(f, "-", function()
     db.collapseNext = not db.collapseNext
@@ -2948,9 +3026,9 @@ local function BuildFrame()
   end)
   for _, tg in ipairs({ f.ntoggle, f.dtoggle, f.ltoggle }) do
     SetF(tg.label, 16, true)
-    tg.label:SetTextColor(0.90, 0.25, 0.22)
-    tg:SetScript("OnLeave", function() tg.label:SetTextColor(0.90, 0.25, 0.22) end)
-    tg:SetScript("OnEnter", function() tg.label:SetTextColor(1, 0.55, 0.5) end)
+    tg.label:SetTextColor(0.76, 0.71, 0.62)
+    tg:SetScript("OnLeave", function() tg.label:SetTextColor(0.76, 0.71, 0.62) end)
+    tg:SetScript("OnEnter", function() tg.label:SetTextColor(1, 1, 1) end)
   end
   for i = 1, DROWS do
     drows[i] = MakeRow(function(r)
@@ -2965,14 +3043,14 @@ local function BuildFrame()
   -- (0.35.3) 완료 가능 퀘스트 (창 맨 위, 제출 지역별). 누르면 제출 NPC로 경로안내
   f.rhead = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
   SetF(f.rhead, 13, true)
-  f.rhead:SetTextColor(0.063, 0.816, 0.627)
+  f.rhead:SetTextColor(0.72, 0.70, 0.66)
   f.rtoggle = IconButton(f, "-", function()
     db.collapseReady = not db.collapseReady
     dirty = true
     Refresh()
   end)
   SetF(f.rtoggle.label, 16, true)
-  f.rtoggle.label:SetTextColor(0.063, 0.816, 0.627)
+  f.rtoggle.label:SetTextColor(0.72, 0.70, 0.66)
   f.rrows = {}
   for i = 1, 8 do
     f.rrows[i] = MakeRow(function(r)
@@ -3002,22 +3080,28 @@ local function BuildFrame()
   f.bGear = FlatButton(f, "추천 장비 습득 퀘스트", 200, false, function() if KQG and KQG.ToggleGear then KQG.ToggleGear() end end)
   f.bParty = FlatButton(f, "파티", 106, false, function() if KQG and KQG.ToggleParty then KQG.ToggleParty() end end)
   -- (0.30.0) 추천 퀘스트 관리 창 (Recommend.lua)
-  f.bRecommend = FlatButton(f, "추천 퀘스트 관리", CW, false, function() if KQG and KQG.RecommendToggle then KQG.RecommendToggle() end end)
+  f.bRecommend = FlatButton(f, "추천 퀘스트 관리", CW - 58, false, function() if KQG and KQG.RecommendToggle then KQG.RecommendToggle() end end)
+  -- (0.41.0) 간단 보기로 돌아가기
+  f.bSimple = FlatButton(f, "간단히", 52, false, function()
+    db.view = nil
+    dirty = true
+    Refresh()
+  end)
   do
     local pb = f.bParty
-    Solid(pb.bg, 0.18, 0.64, 0.42, 1)
+    Solid(pb.bg, 0.24, 0.50, 0.30, 1)
     pb.label:SetTextColor(1, 1, 1)
     SetF(pb.label, 12, true)
-    pb:SetScript("OnEnter", function() Solid(pb.bg, 0.26, 0.76, 0.52, 1) end)
-    pb:SetScript("OnLeave", function() Solid(pb.bg, 0.18, 0.64, 0.42, 1) end)
+    pb:SetScript("OnEnter", function() Solid(pb.bg, 0.30, 0.60, 0.36, 1) end)
+    pb:SetScript("OnLeave", function() Solid(pb.bg, 0.24, 0.50, 0.30, 1) end)
   end
   do
     local gb = f.bGear
-    Solid(gb.bg, 0.045, 0.32, 0.26, 1)
+    Solid(gb.bg, 0.26, 0.25, 0.24, 1)
     gb.label:SetTextColor(1, 1, 1)
     SetF(gb.label, 12, true)
-    gb:SetScript("OnEnter", function() Solid(gb.bg, 0.06, 0.40, 0.32, 1) end)
-    gb:SetScript("OnLeave", function() Solid(gb.bg, 0.045, 0.32, 0.26, 1) end)
+    gb:SetScript("OnEnter", function() Solid(gb.bg, 0.34, 0.33, 0.31, 1) end)
+    gb:SetScript("OnLeave", function() Solid(gb.bg, 0.26, 0.25, 0.24, 1) end)
   end
 
   f.tlabel = Muted(f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall"))
@@ -3033,7 +3117,7 @@ local function BuildFrame()
     tr:SetPoint("LEFT", sl, "LEFT", 0, 0)
     tr:SetPoint("RIGHT", sl, "RIGHT", 0, 0)
     tr:SetHeight(4)
-    Solid(tr, 0.20, 0.25, 0.28, 1)
+    Solid(tr, 0.20, 0.20, 0.22, 1)
     local th = sl:CreateTexture(nil, "OVERLAY")
     th:SetWidth(8)
     th:SetHeight(16)
@@ -3432,6 +3516,14 @@ SlashCmdList["KQG"] = function(msg)
     dirty = true
     Print("동선 계획: " .. (db.routeMode == "classic" and "예전 방식 (수락 NPC를 먼저 돌고 목표)" or "한 동선 (수락·목표·제출을 한 경로로)")
       .. "  바꾸기: /kqg 동선 새 · /kqg 동선 예전")
+  elseif msg == "보기" or msg == "보기 간단" or msg == "보기 자세히" or msg == "view" or msg == "view simple" or msg == "view full" then
+    -- (0.41.0) 간단 보기 / 자세히 보기(예전 화면)
+    if msg == "보기 간단" or msg == "view simple" then db.view = nil
+    elseif msg == "보기 자세히" or msg == "view full" then db.view = "full"
+    else db.view = (db.view ~= "full") and "full" or nil end
+    dirty = true
+    pcall(Refresh)
+    Print("안내 창: " .. (db.view == "full" and "자세히 보기 (예전 화면)" or "간단 보기") .. "  바꾸기: /kqg 보기 간단 · /kqg 보기 자세히")
   elseif msg == "미리받기" or msg == "prepick" then
     db.prepick = (db.prepick == false)
     dirty = true

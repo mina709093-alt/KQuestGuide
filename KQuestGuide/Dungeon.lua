@@ -152,12 +152,12 @@ local SRC_KQG = "KQuestGuide 기본 데이터 (Questie/QuestieDB 기반)"
 local SRC_CODEX = "Dungeon Codex (영문 데이터)"
 local SRC_LINE = "던전·레벨: Dungeon Codex · 추가 퀘스트·공격대·수락 위치: QuestieDB Forever · 이름·좌표: KQuestGuide 기본 데이터"
 
-local C_TEXT = { 0.93, 0.94, 0.96 }
-local C_MUTED = { 0.55, 0.60, 0.63 }
-local C_ACCENT = { 0.063, 0.816, 0.627 }
-local C_SEL = { 0.045, 0.32, 0.26 }
-local C_BG = { 0.035, 0.055, 0.065 }
-local C_DONE = { 0.18, 0.64, 0.42 }
+local C_TEXT = { 0.949, 0.933, 0.902 }
+local C_MUTED = { 0.55, 0.51, 0.45 }
+local C_ACCENT = { 0.72, 0.70, 0.66 }
+local C_SEL = { 0.26, 0.25, 0.24 }
+local C_BG = { 0.078, 0.078, 0.090 }
+local C_DONE = { 0.24, 0.50, 0.30 }
 local C_GOLD = { 1.0, 0.82, 0.0 }
 -- (0.37.0) 수락 위치 배지: 그 던전 퀘스트를 실제로 받는 곳 기준 (DungeonData의 acc 칸)
 local ACC = {
@@ -535,7 +535,7 @@ RenderRight = function()
   local e = d.area and not d.wing and Evaluate(d.area)
   if e then
     if level >= e.recommend then info[#info + 1] = Hex(C_DONE) .. "퀘스트 몰아서 하기 좋음|r"
-    elseif level >= e.recommend - PREP_RANGE then info[#info + 1] = string.format("|cffe6c229%d레벨부터 · 지금은 미리 받기|r", e.recommend)
+    elseif level >= e.recommend - PREP_RANGE then info[#info + 1] = string.format("|cfff2b851%d레벨부터 · 지금은 미리 받기|r", e.recommend)
     else info[#info + 1] = string.format("%d레벨부터 권장", e.recommend) end
   end
   win.info:SetText(table.concat(info, "  ·  "))
@@ -623,6 +623,7 @@ local function Build()
   local top = win:CreateTexture(nil, "BORDER")
   top:SetPoint("TOPLEFT") top:SetPoint("TOPRIGHT") top:SetHeight(2)
   Solid(top, C_ACCENT[1], C_ACCENT[2], C_ACCENT[3], 1)
+  if KQG.Skin then KQG.Skin.TopLine(win, top, 2, 0) end
   local split = win:CreateTexture(nil, "BORDER")
   split:SetPoint("TOPLEFT", LEFT_W, -44) split:SetPoint("BOTTOMLEFT", LEFT_W, 28) split:SetWidth(1)
   Solid(split, 1, 1, 1, 0.08)
