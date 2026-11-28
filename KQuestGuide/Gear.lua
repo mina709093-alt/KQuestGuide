@@ -50,15 +50,26 @@ local W = {
   melee_str = { STR = 1, AGI = 0.6, STA = 0.3, ARMOR = 0.02, DPS = 3, AP = 0.5, CRIT = 0.8, HIT = 0.8 },
   melee_agi = { STR = 0.4, AGI = 1, STA = 0.3, ARMOR = 0.02, DPS = 3, AP = 0.5, CRIT = 0.8, HIT = 0.8, DODGE = 0.3 },
   melee_hyb = { STR = 0.8, AGI = 0.8, INT = 0.3, STA = 0.3, ARMOR = 0.02, DPS = 3, AP = 0.5, CRIT = 0.8, HIT = 0.8, SP = 0.2 },
-  hunter = { AGI = 1, STR = 0.1, INT = 0.35, STA = 0.3, ARMOR = 0.02, DPS = 3, AP = 0.5, CRIT = 0.8, HIT = 0.8, MP5 = 0.3 },
+  hunter = { AGI = 1, STR = 0.1, INT = 0.35, STA = 0.3, ARMOR = 0.02, DPS = 3, AP = 0.5, RAP = 0.5, CRIT = 0.8, HIT = 0.8, MP5 = 0.3 },
   caster = { INT = 1, SPI = 0.3, STA = 0.4, ARMOR = 0.02, DPS = 0.3, SP = 0.8, CRIT = 0.8, HIT = 0.8, MP5 = 0.4 },
-  healer = { INT = 1, SPI = 0.8, STA = 0.4, ARMOR = 0.02, DPS = 0.2, SP = 0.8, MP5 = 0.8, CRIT = 0.5 },
+  healer = { INT = 1, SPI = 0.8, STA = 0.4, ARMOR = 0.02, DPS = 0.2, SP = 0.8, HEAL = 0.8, MP5 = 0.8, CRIT = 0.5 },
   tank = { STA = 1, STR = 0.4, AGI = 0.4, ARMOR = 0.05, DPS = 0.5, DEFENSE = 1, DODGE = 1, PARRY = 1, BLOCK = 0.5 },
 }
 local STAT_LABEL = {
   STR = "힘", AGI = "민첩성", STA = "체력", INT = "지능", SPI = "정신력", ARMOR = "방어도", DPS = "초당 공격력",
   AP = "전투력", CRIT = "치명타", HIT = "적중", SP = "주문력", MP5 = "마나 회복", DEFENSE = "방어 숙련",
   DODGE = "회피", PARRY = "무기 막기", BLOCK = "방패 막기",
+  RAP = "원거리 전투력", HEAL = "치유량", FIRE = "화염 공격력", FROST = "냉기 공격력", SHADOW = "암흑 공격력",
+  NATURE = "자연 공격력", ARCANE = "비전 공격력", HOLY = "신성 공격력",
+}
+-- (0.43.1) 계열 주문 공격력: 주문 딜러 역할에서 그 직업이 쓰는 계열만 주문력과 같은 값으로 셉니다.
+--   특성 줄기 번호를 읽었으면 그 줄기의 계열, 못 읽었으면 직업의 모든 계열.
+local SCHOOL_OF = {
+  MAGE = { { "ARCANE" }, { "FIRE" }, { "FROST" } },
+  WARLOCK = { { "SHADOW" }, { "SHADOW" }, { "SHADOW", "FIRE" } },
+  PRIEST = { {}, {}, { "SHADOW" } },
+  SHAMAN = { { "NATURE" }, {}, {} },
+  DRUID = { { "NATURE", "ARCANE" }, {}, {} },
 }
 
 -- 특성 트리의 세 줄기 순서(왼쪽→오른쪽)에 대응하는 기본 역할. 맞지 않으면 /kqg gear role 로 바꾸세요.
@@ -123,6 +134,42 @@ local function CurrentRole()
   return list[1], "특성 읽기 실패(기본값)"
 end
 
+-- (0.43.1) 역할 가중치 + 주문 딜러면 직업·특성의 계열 공격력. 결과는 역할마다 새 표(W는 고치지 않음)
+local function RoleWeights(role)
+  local base = W[role] or W.melee_str
+  if role ~= "caster" then return base end
+  local by = SCHOOL_OF[ClassToken() or ""]
+  if not by then return base end
+  local w = {}
+  for k, v in pairs(base) do w[k] = v end
+  local idx = SpecIndex()
+  local lists = (idx and by[idx] and #by[idx] > 0) and { by[idx] } or by
+  for _, l in ipairs(lists) do
+    for _, s in ipairs(l) do w[s] = base.SP or 0 end
+  end
+  return w
+end
+
+-- (0.44.0) 전리품 도우미(LootAssist 0.10.0+) 연동 --------------------------------------
+-- 공개 함수 LootAssistAPI가 있고 /전리품 창에서 주 특성을 골랐으면 그 평가(wowsims 가중치, 가방 장비 비교,
+-- 고유 장착, 적중 상한, 주 방어구)를 씁니다. 없거나 옛 버전, 특성 미선택, 오류, db.gearLA == false면 위 자체 점수.
+local LA_BID = { BID_STRONG = "1순위", BID = "2순위", BID_WEAK = "2순위(약함)" }
+local function LAApi()
+  local d = db()
+  if d and d.gearLA == false then return nil, "off" end
+  local api = rawget(_G, "LootAssistAPI")
+  if type(api) ~= "table" or type(api.version) ~= "number" or api.version < 1
+    or type(api.GetSpec) ~= "function" or type(api.Evaluate) ~= "function" then return nil, "none" end
+  local ok, spec = pcall(api.GetSpec)
+  if not ok or type(spec) ~= "table" then return nil, "nospec" end
+  return api, spec
+end
+local function LAEval(api, id)
+  local ok, r = pcall(api.Evaluate, id, { ignoreEquipped = true })
+  if ok and type(r) == "table" then return r end
+  return nil
+end
+
 -- 아이템 능력치 -------------------------------------------------------------------
 
 local function StatsFn()
@@ -139,6 +186,12 @@ local function Category(key)
   if string.find(key, "DAMAGE_PER_SECOND", 1, true) then return "DPS" end
   if string.find(key, "SPELL_POWER", 1, true) or string.find(key, "SPELL_DAMAGE", 1, true)
     or string.find(key, "HEALING_POWER", 1, true) then return "SP" end
+  -- (0.43.1) 치유량(ITEM_MOD_SPELL_HEALING_DONE_SHORT), 계열 공격력(ITEM_MOD_FIRE_DAMAGE_DONE_SHORT 등), 원거리 전투력
+  if string.find(key, "SPELL_HEALING", 1, true) then return "HEAL" end
+  local school = string.match(key, "^ITEM_MOD_(%u+)_DAMAGE_DONE")
+  if school == "FIRE" or school == "FROST" or school == "SHADOW" or school == "NATURE" or school == "ARCANE"
+    or school == "HOLY" then return school end
+  if string.find(key, "RANGED_ATTACK_POWER", 1, true) then return "RAP" end
   if string.find(key, "ATTACK_POWER", 1, true) then return "AP" end
   if string.find(key, "CRIT", 1, true) then return "CRIT" end
   if string.find(key, "_HIT_", 1, true) or string.find(key, "HIT_RATING", 1, true) then return "HIT" end
@@ -160,6 +213,36 @@ local function Bucket(stats)
   return b
 end
 
+-- (0.43.1) 툴팁 "착용 효과:" 문장의 치명타·적중 (LootAssist ItemReader와 같은 규칙).
+--   % 문장은 레이팅으로 바꿔(치명타 14, 적중 10 = 1%) 능력치 키 값을 대신합니다(같은 효과를 두 번 세지 않음).
+local RATING_PER_PCT = { CRIT = 14, HIT = 10 }
+local function IsSecret(v)
+  if not issecretvalue then return false end
+  local ok, r = pcall(issecretvalue, v)
+  return ok and r
+end
+local function TipStats(link, b)
+  if not (C_TooltipInfo and C_TooltipInfo.GetHyperlink) then return b end
+  local ok, data = pcall(C_TooltipInfo.GetHyperlink, link)
+  if not ok or type(data) ~= "table" or type(data.lines) ~= "table" then return b end
+  local got = {}
+  for _, line in ipairs(data.lines) do
+    local t = line.leftText
+    if type(t) == "string" and not IsSecret(t) and string.find(t, "^착용 효과:") then
+      local crit = string.match(t, "치명타[^%d]*(%d+%.?%d*)%%")
+      local critR = not crit and string.match(t, "치명타[^%d]*%+(%d+)")
+      local hit = not crit and not critR and string.match(t, "적중[^%d]*(%d+%.?%d*)%%")
+      local hitR = not crit and not critR and not hit and string.match(t, "적중[^%d]*%+(%d+)")
+      if crit then got.CRIT = (got.CRIT or 0) + tonumber(crit) * RATING_PER_PCT.CRIT
+      elseif critR then got.CRIT = (got.CRIT or 0) + tonumber(critR)
+      elseif hit then got.HIT = (got.HIT or 0) + tonumber(hit) * RATING_PER_PCT.HIT
+      elseif hitR then got.HIT = (got.HIT or 0) + tonumber(hitR) end
+    end
+  end
+  for c, v in pairs(got) do b[c] = v end
+  return b
+end
+
 local function ScoreOf(bucket, weights)
   local s = 0
   for c, v in pairs(bucket) do s = s + v * (weights[c] or 0) end
@@ -178,16 +261,22 @@ local function ItemBucket(id)
   if not fn then return nil end
   local t = fn("item:" .. id)
   if type(t) ~= "table" then return nil end
-  c = Bucket(t)
+  c = TipStats("item:" .. id, Bucket(t))
   cache[id] = c
   return c
 end
 
+local linkCache = {} -- (0.43.1) 낀 장비 링크별 능력치(툴팁을 매번 읽지 않게)
 local function LinkBucket(link)
   local fn = StatsFn()
-  if not fn or not link then return {} end
+  if not fn or not link or IsSecret(link) then return {} end
+  if linkCache[link] then return linkCache[link] end
   local ok, t = pcall(fn, link)
-  if ok and type(t) == "table" then return Bucket(t) end
+  if ok and type(t) == "table" then
+    local b = TipStats(link, Bucket(t))
+    linkCache[link] = b
+    return b
+  end
   return {}
 end
 
@@ -288,6 +377,8 @@ local function BestArmorTier(level)
   return mx
 end
 
+local RELIC_CLASS = { [7] = "PALADIN", [8] = "DRUID", [9] = "SHAMAN" } -- 성서 / 우상 / 토템
+
 local function Usable(it, level)
   local cls, sub = it[4], it[5]
   local tok = ClassToken()
@@ -296,6 +387,10 @@ local function Usable(it, level)
     return ok and ok[sub] and true or false
   end
   if cls == 4 then
+    -- (0.43.1) 망토는 분류가 천(4, 1)이라도 누구나 낍니다
+    local _, _, _, loc = InfoInstant(it[1])
+    if loc == "INVTYPE_CLOAK" then return true end
+    if RELIC_CLASS[sub] then return RELIC_CLASS[sub] == tok end
     if sub == 6 then return SHIELD_OK[tok] and true or false end
     if sub >= 1 and sub <= 4 then return sub == BestArmorTier(level) end
     return true -- 장신구, 반지, 목걸이 등
@@ -448,10 +543,12 @@ local function Evaluate()
   local level = UnitLevel("player") or 1
   local range = d.gearRange or 2
   local role = CurrentRole()
-  local weights = W[role]
+  local weights = RoleWeights(role)
+  local la, laSpec = LAApi()
   local tmp = {}
   pendingCount = 0
-  stat = { total = 0, done = 0, lvl = 0, items = 0, req = 0, unusable = 0, slot = 0, owned = 0, pend = 0, weak = 0, nochain = 0, nomap = 0, ok = 0, level = level, role = role }
+  stat = { total = 0, done = 0, lvl = 0, items = 0, req = 0, unusable = 0, slot = 0, owned = 0, pend = 0, weak = 0, nochain = 0, nomap = 0, ok = 0, level = level, role = role,
+    la = la and laSpec.primary or laSpec }
 
   for qid, items in pairs(REW) do
     local r = Q[qid]
@@ -464,22 +561,36 @@ local function Evaluate()
         stat.items = stat.items + 1
         local req = it[3] > 0 and it[3] or (r[F.MIN] or 0)
         if req > level + range then stat.req = stat.req + 1 end
-        if req <= level + range and not Usable(it, level) then stat.unusable = stat.unusable + 1 end
-        if req <= level + range and Usable(it, level) then
+        -- (0.44.0) 연동 중에는 착용 가능 판정도 전리품 도우미가 함(주 방어구가 아니면 한 단계 낮춤)
+        local usable = req <= level + range and (la ~= nil or Usable(it, level))
+        if req <= level + range and not usable then stat.unusable = stat.unusable + 1 end
+        if usable then
           local _, _, _, loc = InfoInstant(it[1])
           if not (loc and SLOT_OF[loc]) then stat.slot = stat.slot + 1
           elseif ItemCount(it[1], true) ~= 0 then stat.owned = stat.owned + 1 end
           if loc and SLOT_OF[loc] and ItemCount(it[1], true) == 0 then
             local cb = ItemBucket(it[1])
-            if not cb then
+            local r = cb and la and LAEval(la, it[1])
+            -- 전리품 도우미 평가가 오류면(r = nil) 그 아이템만 자체 점수
+            if not cb or (r and r.loading) then
               pendingCount = pendingCount + 1
               stat.pend = stat.pend + 1
+            elseif r and (not r.eligible or r.notGear) then
+              stat.unusable = stat.unusable + 1
             else
-              local cs = ScoreOf(cb, weights)
               local es, eb = Equipped(loc, weights)
-              local diff = cs - es
+              local diff
+              if r then
+                -- 차비 판정은 개선 부족으로 셈. 점수는 주 특성 기준(deltaP): 부 특성으로만 입찰인 아이템
+                -- (예: 고양 주술사의 복원용 지팡이)은 주 특성 점수가 오르지 않으면 개선 부족
+                local dp = r.deltaP or r.delta
+                diff = LA_BID[r.verdict] and (dp or 0) or 0
+                es = r.curP or r.cur or es
+              else
+                diff = ScoreOf(cb, weights) - es
+              end
               if not best or diff > best.diff then
-                best = { id = it[1], loc = loc, diff = diff, eq = es, cb = cb, eb = eb, req = req }
+                best = { id = it[1], loc = loc, diff = diff, eq = es, cb = cb, eb = eb, req = req, la = r or nil }
               end
             end
           end
@@ -503,7 +614,10 @@ local function Evaluate()
             best.loc = best.loc
             best.target = loc
             best.map = map
-            best.value = best.diff / (1 + 0.12 * (#chain - 1))
+            -- (0.44.0) 획득 가치 = 점수 차 ÷ 연계 길이 ÷ 거리(같은 지도면 3000야드마다 1배 더, 다른 지도는 1.25배)
+            local dist = K.Measure and K.Measure(map, loc[4], loc[5])
+            best.dist = dist
+            best.value = best.diff / (1 + 0.12 * (#chain - 1)) / (dist and (1 + dist / 3000) or 1.25)
             tmp[#tmp + 1] = best
           end
         end
@@ -553,6 +667,10 @@ end
 local function Col(c, t) return "|c" .. Hex(c) .. t .. "|r" end
 
 local function RoleLine()
+  local api, spec = LAApi()
+  if api then
+    return "기준: |cff7db8ff전리품 도우미 " .. tostring(spec.primaryName or spec.primary) .. "|r (" .. (spec.sim and "시뮬 가중치" or "추정 가중치") .. ")"
+  end
   local role, why = CurrentRole()
   return "역할: |cff7db8ff" .. (ROLE_NAME[role] or role) .. "|r (" .. why .. ")"
 end
@@ -594,7 +712,13 @@ local function EquippedLink(loc, weights)
   return GetInventoryItemLink("player", slots[1])
 end
 
-local GRADE_INK = { ["매우 높음"] = INK.good, ["높음"] = INK.good, ["보통"] = INK.warn, ["낮음"] = INK.off }
+local GRADE_INK = { ["매우 높음"] = INK.good, ["높음"] = INK.good, ["보통"] = INK.warn, ["낮음"] = INK.off,
+  ["1순위"] = INK.good, ["2순위"] = INK.good, ["2순위(약함)"] = INK.warn }
+-- (0.44.0) 전리품 도우미 평가가 있으면 그 판정(1순위·2순위·2순위(약함)), 없으면 자체 등급
+local function GradeOf(e)
+  if e.la and LA_BID[e.la.verdict] then return LA_BID[e.la.verdict] end
+  return (Grade(e.diff, e.eq))
+end
 
 local function KeyOf(e) return e.id .. ":" .. e.qid end
 
@@ -680,10 +804,15 @@ local function RefreshGear()
       c.e = e
       c.icon:SetTexture(IconOf(e.id))
       c.name:SetText(Plain(ItemLinkOf(e.id)))
-      local w = W[(CurrentRole())]
+      local w = RoleWeights((CurrentRole()))
       local now = EquippedLink(e.loc, w)
-      c.sub:SetText(SlotLabel(e.loc) .. "  ·  지금: " .. (now and Plain(now) or "없음"))
-      local g = Grade(e.diff, e.eq)
+      local slotText = SlotLabel(e.loc)
+      if e.la and e.la.swapLabel then slotText = e.la.swapLabel end -- (0.44.0) 두 칸 부위는 바꿀 칸
+      c.sub:SetText(slotText .. "  ·  지금: " .. (now and Plain(now) or "없음"))
+      -- (0.44.0) 판정 이유 첫 줄 (전부는 등급 알약 툴팁)
+      local why = e.la and e.la.reasons and e.la.reasons[1]
+      if why then c.why:SetText(Col(INK.label, why)) c.why:Show() else c.why:Hide() end
+      local g = GradeOf(e)
       local gc = GRADE_INK[g] or INK.off
       c.grade.fs:SetText(g)
       c.grade.fs:SetTextColor(gc[1], gc[2], gc[3])
@@ -754,7 +883,7 @@ local function RefreshGear()
         row.e = r
         row.icon:SetTexture(IconOf(r.id))
         row.name:SetText(Plain(ItemLinkOf(r.id)))
-        local g = Grade(r.diff, r.eq)
+        local g = GradeOf(r)
         local gc = GRADE_INK[g] or INK.off
         local right = SlotLabel(r.loc) .. "  " .. Col(gc, "●") .. " " .. g
         local dist = K.Measure(r.map, r.target[4], r.target[5])
@@ -832,6 +961,10 @@ end
 
 local function CycleRole()
   local d = db()
+  if LAApi() then
+    Print("지금은 전리품 도우미 특성으로 계산합니다. 특성은 /전리품 창에서 바꾸세요. 자체 역할로 보려면 /kqg gear la")
+    return
+  end
   local cur = d.gearRole
   if not cur then
     d.gearRole = ROLE_ORDER[1]
@@ -875,6 +1008,28 @@ local function BuildCard(f)
   c.grade.bg:SetAllPoints(c.grade)
   c.grade.fs = NewFS(c.grade, 11, true, INK.good, nil, "CENTER")
   c.grade.fs:SetPoint("CENTER", c.grade, "CENTER", 0, 0)
+  -- (0.44.0) 등급 알약에 마우스: 전리품 도우미 판정 이유 전부
+  c.grade:EnableMouse(true)
+  c.grade:SetScript("OnEnter", function()
+    local e = c.e
+    if not (e and GameTooltip) then return end
+    GameTooltip:SetOwner(c.grade, "ANCHOR_RIGHT")
+    if e.la then
+      GameTooltip:AddLine("전리품 도우미: " .. tostring(e.la.label or e.la.verdict))
+      GameTooltip:AddLine(string.format("주 특성 기준 현재 장비 대비 %+.1f점", e.diff or 0), 0.8, 0.8, 0.8)
+      if e.la.usedSecondary then GameTooltip:AddLine("판정은 부 특성(" .. tostring(e.la.spec or "?") .. ") 기준입니다.", 0.8, 0.8, 0.8, true) end
+      for _, t in ipairs(e.la.reasons or {}) do GameTooltip:AddLine(t, 0.8, 0.8, 0.8, true) end
+    else
+      GameTooltip:AddLine("자체 점수 (역할 가중치)")
+      GameTooltip:AddLine(string.format("현재 장비 대비 %+.1f점", e.diff or 0), 0.8, 0.8, 0.8)
+      GameTooltip:AddLine("전리품 도우미(LootAssist)에서 주 특성을 고르면 그 평가를 씁니다.", 0.8, 0.8, 0.8, true)
+    end
+    GameTooltip:Show()
+  end)
+  c.grade:SetScript("OnLeave", function() if GameTooltip then GameTooltip:Hide() end end)
+  c.why = NoWrap(NewFS(c, 10, false, INK.label, GIW - 20))
+  c.why:SetPoint("TOPLEFT", c, "TOPLEFT", 10, -61)
+  c.why:Hide()
   c.chips = {}
   for i = 1, 4 do
     local ch = CreateFrame("Frame", nil, c)
@@ -979,7 +1134,8 @@ local function BuildGear()
   local menu = CreateFrame("Frame", nil, f)
   pcall(menu.SetFrameStrata, menu, "FULLSCREEN_DIALOG")
   menu:SetWidth(230)
-  local opts = { { nil, "자동 (특성 기준)" } }
+  -- (0.44.0) 맨 위 = 전리품 도우미 기준(gearLA 지움). 다른 항목을 고르면 자체 역할 점수(gearLA = false)
+  local opts = { { "LA", "전리품 도우미 기준 (/전리품 특성)" }, { nil, "자동 (특성 기준)" } }
   for _, r in ipairs(ROLE_ORDER) do opts[#opts + 1] = { r, ROLE_NAME[r] or r } end
   menu:SetHeight(#opts * 20 + 8)
   menu:SetPoint("TOPLEFT", rb, "BOTTOMLEFT", 0, -2)
@@ -999,7 +1155,14 @@ local function BuildGear()
     ob.fs:SetPoint("LEFT", ob, "LEFT", 8, 0)
     ob.fs:SetText(o[2])
     ob:SetScript("OnClick", function()
-      db().gearRole = o[1]
+      local d = db()
+      if o[1] == "LA" then
+        d.gearLA = nil
+        if not LAApi() then Print("전리품 도우미가 없거나 주 특성을 고르지 않았습니다. /전리품 창에서 주 특성을 고르세요.") end
+      else
+        d.gearRole = o[1]
+        d.gearLA = false
+      end
       menu:Hide()
       gearDirty = true
       RefreshGear()
@@ -1152,6 +1315,11 @@ function K.GearCommand(arg)
   if arg == "role" then
     CycleRole()
     Print(RoleLine())
+  elseif arg == "la" then
+    local d = db()
+    if d.gearLA == false then d.gearLA = nil else d.gearLA = false end
+    gearDirty = true
+    Print(d.gearLA == false and "전리품 도우미 평가를 쓰지 않고 자체 역할 점수로 계산합니다." or "전리품 도우미 평가를 씁니다(설치되어 있고 주 특성을 골랐을 때).")
   elseif arg == "off" then
     K.SetForced(nil)
     Print("안내를 해제했습니다.")
@@ -1160,10 +1328,18 @@ function K.GearCommand(arg)
     gearDirty = true
     Print("관심 없음 표시를 모두 되돌렸습니다.")
   elseif arg == "debug" then
+    -- (0.44.0) 창을 안 열었으면 계산이 안 돌았으므로 여기서 한 번 계산(전투 중 제외)
+    if (gearDirty or not stat.total) and not (InCombatLockdown and InCombatLockdown()) then
+      local ok, err = pcall(Evaluate)
+      if not ok then Print("장비 추천 계산 오류: " .. tostring(err)) end
+    end
     local role, why = CurrentRole()
     local idx, sums = SpecIndex()
-    Print("역할 " .. role .. " (" .. why .. ") / 줄기 투자 " .. (sums and (sums[1] .. "," .. sums[2] .. "," .. sums[3]) or "읽기 실패")
+    Print("자체 역할 " .. role .. " (" .. why .. ", 전리품 도우미 연동 중에는 안 씀) / 줄기 투자 " .. (sums and (sums[1] .. "," .. sums[2] .. "," .. sums[3]) or "읽기 실패")
       .. " / 추천 " .. #results .. " / 읽는 중 " .. pendingCount)
+    local api, spec = LAApi()
+    Print("전리품 도우미: " .. (api and ("연동 중, 주 특성 " .. tostring(spec.primary)) or
+      ({ off = "끔(/kqg gear la)", none = "없음 또는 옛 버전", nospec = "주 특성 미선택(/전리품)" })[spec] or "?"))
     if stat and stat.total then
       Print("진단 레벨 " .. tostring(stat.level) .. " 역할 " .. tostring(stat.role) .. " / 보상퀘스트 " .. stat.total .. " 완료 " .. stat.done .. " 레벨초과 " .. stat.lvl
         .. " / 보상 " .. stat.items .. " 요구초과 " .. stat.req .. " 사용불가 " .. stat.unusable .. " 슬롯없음 " .. stat.slot .. " 보유 " .. stat.owned
@@ -1196,7 +1372,7 @@ local function RecordChange(slot)
   local role = CurrentRole()
   local text = ""
   if newl and oldl then
-    text = DiffText(LinkBucket(newl), LinkBucket(oldl), W[role])
+    text = DiffText(LinkBucket(newl), LinkBucket(oldl), RoleWeights(role))
   elseif newl then
     text = "새로 착용"
   end
@@ -1220,6 +1396,11 @@ ev:SetScript("OnEvent", function(_, e, a1)
     if not db() then return end
     BuildGear()
     SnapshotEquip()
+    -- (0.44.0) 전리품 도우미 특성·장비·가방이 바뀌면 다시 계산
+    local api = rawget(_G, "LootAssistAPI")
+    if type(api) == "table" and type(api.OnChange) == "function" then
+      pcall(api.OnChange, function() gearDirty = true end)
+    end
     return
   end
   if e == "PLAYER_EQUIPMENT_CHANGED" then
