@@ -35,7 +35,6 @@ local offset = 0
 local tab = "rec"
 local lastEq = {}
 local ROWS = 7
-local K_SetRoundColor  -- 아래(둥근 버튼 부분)에서 정의. 전역으로 새지 않게 미리 지역 변수로 선언
 
 local function db() return K.DB() end
 local function Print(t) K.Print(t) end
@@ -397,6 +396,28 @@ local function Grade(diff, eq)
   return "낮음", "ffaaaaaa"
 end
 
+-- (0.42.0) 능력치 변화 목록 (가중치를 곱한 영향이 큰 순서, 최대 n개): { c, d, text }
+local function DiffList(cb, eb, weights, n)
+  local cats, list = {}, {}
+  for c in pairs(cb or {}) do cats[c] = true end
+  for c in pairs(eb or {}) do cats[c] = true end
+  for c in pairs(cats) do
+    local delta = ((cb or {})[c] or 0) - ((eb or {})[c] or 0)
+    local w = weights[c] or 0
+    if delta ~= 0 and w > 0 then list[#list + 1] = { c = c, d = delta, v = math.abs(delta * w) } end
+  end
+  table.sort(list, function(a, b) return a.v > b.v end)
+  local out = {}
+  for i = 1, math.min(n or 3, #list) do
+    local e = list[i]
+    local v = e.d
+    if math.floor(v) ~= v then v = string.format("%.1f", v) end
+    e.text = (STAT_LABEL[e.c] or e.c) .. " " .. (e.d > 0 and "+" or "") .. v
+    out[#out + 1] = e
+  end
+  return out
+end
+
 local function DiffText(cb, eb, weights)
   local parts = {}
   local cats = {}
@@ -515,13 +536,25 @@ local function Target(e)
 end
 
 -- 창 -----------------------------------------------------------------------------------
+-- (0.42.0) 새 모양: 고른 추천 하나를 크게 보여 주는 카드 + 다른 추천 목록 + 교체 기록 탭 (색·도우미는 Skin.lua)
 
-local rows = {}
-local logRows = {}
+local S = K.Skin
+local INK = S.INK
+local GW, GPAD = 340, 14
+local GIW = GW - GPAD * 2      -- 안쪽 너비 312
+local NL = 6                   -- 다른 추천 줄 수
+local LOGN = 7                 -- 교체 기록 줄 수
+local rows, logRows = {}, {}
+local selKey                   -- 카드에 보여 줄 추천 (아이템 번호..":"..퀘스트 번호)
+
+local function Hex(c)
+  return string.format("ff%02x%02x%02x", math.floor(c[1] * 255 + 0.5), math.floor(c[2] * 255 + 0.5), math.floor(c[3] * 255 + 0.5))
+end
+local function Col(c, t) return "|c" .. Hex(c) .. t .. "|r" end
 
 local function RoleLine()
   local role, why = CurrentRole()
-  return "역할: |cff66ccff" .. (ROLE_NAME[role] or role) .. "|r (" .. why .. ")"
+  return "역할: |cff7db8ff" .. (ROLE_NAME[role] or role) .. "|r (" .. why .. ")"
 end
 
 local function ItemLinkOf(id)
@@ -534,7 +567,60 @@ local function IconOf(id)
   return icon or 134400
 end
 
-local syncing = false
+-- 링크에서 [ ] 빼고 이름만 (색은 그대로)
+local function Plain(link)
+  return (tostring(link):gsub("%[(.-)%]", "%1"))
+end
+
+-- 비교 대상으로 쓴 지금 장비 링크 (Equipped와 같은 기준)
+local function EquippedLink(loc, weights)
+  local slots = SLOT_OF[loc]
+  if not slots then return nil end
+  local function sc(slot)
+    local link = GetInventoryItemLink("player", slot)
+    if not link then return nil end
+    return ScoreOf(LinkBucket(link), weights), link
+  end
+  if loc == "INVTYPE_FINGER" or loc == "INVTYPE_TRINKET" or loc == "INVTYPE_WEAPON" then
+    local s1, l1 = sc(slots[1])
+    local s2, l2 = sc(slots[2])
+    if loc == "INVTYPE_WEAPON" and l2 then
+      local _, _, _, t2 = InfoInstant(l2)
+      if not (t2 == "INVTYPE_WEAPON" or t2 == "INVTYPE_WEAPONOFFHAND") then s2, l2 = nil, nil end
+    end
+    if s1 and s2 then return (s2 < s1) and l2 or l1 end
+    return l1 or l2
+  end
+  return GetInventoryItemLink("player", slots[1])
+end
+
+local GRADE_INK = { ["매우 높음"] = INK.good, ["높음"] = INK.good, ["보통"] = INK.warn, ["낮음"] = INK.off }
+
+local function KeyOf(e) return e.id .. ":" .. e.qid end
+
+local function Selected()
+  for _, e in ipairs(results) do
+    if KeyOf(e) == selKey then return e end
+  end
+  selKey = results[1] and KeyOf(results[1]) or nil
+  return results[1]
+end
+
+local function IgnoreCount()
+  local n = 0
+  for _ in pairs(db().gearIgnore or {}) do n = n + 1 end
+  return n
+end
+
+local function Ignore(e)
+  local d = db()
+  d.gearIgnore = d.gearIgnore or {}
+  d.gearIgnore[e.qid] = true
+  Print("관심 없음: " .. Q[e.qid][F.NAME] .. " (창 아래 '되돌리기' 또는 /kqg gear reset)")
+  if selKey == KeyOf(e) then selKey = nil end
+  gearDirty = true
+end
+
 local function DockGear()
   if not gframe then return end
   local main = _G["KQGFrame"]
@@ -552,104 +638,157 @@ local function DockGear()
   end
 end
 
-local function SyncScroll(total)
-  local sb = gframe and gframe.scroll
-  if not sb then return end
-  local mx = total - ROWS
-  if mx < 0 then mx = 0 end
-  syncing = true
-  sb:SetMinMaxValues(0, math.max(mx, 1))
-  sb:SetValue(offset)
-  syncing = false
-  if mx == 0 then sb.thumb:SetAlpha(0.25) else sb.thumb:SetAlpha(1) end
-  local sz = (ROWS / math.max(total, ROWS)) * 420
-  if sz < 24 then sz = 24 end
-  sb.thumb:SetHeight(sz)
+local function ShowItemTip(owner, id)
+  if not (id and GameTooltip) then return end
+  GameTooltip:SetOwner(owner, "ANCHOR_RIGHT")
+  GameTooltip:SetHyperlink("item:" .. id)
+  GameTooltip:Show()
 end
 
 local function RefreshGear()
   if not gframe or not gframe:IsShown() then return end
+  local f = gframe
   DockGear()
-  gframe.role:SetText(RoleLine() .. "  |cffaaaaaa▼|r")
-  if tab == "rec" then
-    for i = 1, ROWS do logRows[i]:Hide() end
-    local total = #results
-    if offset > total - ROWS then offset = total - ROWS end
-    if offset < 0 then offset = 0 end
-    for i = 1, ROWS do
-      local row = rows[i]
-      local e = results[offset + i]
-      if e then
-        row.e = e
-        row.icon:SetTexture(IconOf(e.id))
-        local fo = K.GetForced and K.GetForced()
-        local active = fo and fo.key == ("gear" .. e.qid) and true or false
-        row.active = active
-        if active then
-          K_SetRoundColor(row.start, { 0.70, 0.18, 0.18 }, { 0.85, 0.28, 0.28 })
-          row.start.label:SetText("취소")
-          row.sel:SetAlpha(1)
+  f.role.fs:SetText(RoleLine() .. "  |cff8c8273▼|r")
+  local log = db().gearLog or {}
+  f.tabRec.fs:SetText("추천")
+  f.tabLog.fs:SetText("교체 기록 " .. #log)
+  local onRec = (tab == "rec")
+  for _, t in ipairs({ { f.tabRec, onRec }, { f.tabLog, not onRec } }) do
+    local c = t[2] and INK.title or INK.off
+    t[1].fs:SetTextColor(c[1], c[2], c[3])
+    if t[2] then t[1].bar:Show() else t[1].bar:Hide() end
+  end
+  local ni = IgnoreCount()
+  if ni > 0 then
+    f.unignore.fs:SetText("관심 없음 " .. ni .. "개 되돌리기")
+    f.unignore:Show()
+  else
+    f.unignore:Hide()
+  end
+
+  if onRec then
+    for i = 1, LOGN do logRows[i]:Hide() end
+    local msg = #results .. "개 추천"
+    if pendingCount > 0 then msg = msg .. " · 읽는 중 " .. pendingCount end
+    f.count:SetText(msg)
+    local e = Selected()
+    local c = f.card
+    if e then
+      f.empty:Hide()
+      c:Show()
+      c.e = e
+      c.icon:SetTexture(IconOf(e.id))
+      c.name:SetText(Plain(ItemLinkOf(e.id)))
+      local w = W[(CurrentRole())]
+      local now = EquippedLink(e.loc, w)
+      c.sub:SetText(SlotLabel(e.loc) .. "  ·  지금: " .. (now and Plain(now) or "없음"))
+      local g = Grade(e.diff, e.eq)
+      local gc = GRADE_INK[g] or INK.off
+      c.grade.fs:SetText(g)
+      c.grade.fs:SetTextColor(gc[1], gc[2], gc[3])
+      S.Solid(c.grade.bg, gc, 0.18)
+      c.grade:SetWidth(math.max(40, (#g / 3) * 12 + 18))
+      local list = DiffList(e.cb, e.eb, w, 4)
+      local x = 0
+      for i, chip in ipairs(c.chips) do
+        local d = list[i]
+        if d then
+          local cc = d.d > 0 and INK.good or INK.bad
+          chip.fs:SetText(d.text)
+          chip.fs:SetTextColor(cc[1], cc[2], cc[3])
+          S.Solid(chip.bg, cc, 0.14)
+          local okw, tw = pcall(chip.fs.GetStringWidth, chip.fs)
+          local cw = ((okw and type(tw) == "number" and tw > 0) and tw or 50) + 14
+          if x + cw > GIW - 20 then chip:Hide()
+          else
+            chip:SetWidth(cw)
+            chip:ClearAllPoints()
+            chip:SetPoint("TOPLEFT", c, "TOPLEFT", 10 + x, -78)
+            chip:Show()
+            x = x + cw + 6
+          end
         else
-          K_SetRoundColor(row.start, { 0.20, 0.45, 0.70 }, { 0.30, 0.58, 0.85 })
-          row.start.label:SetText("시작")
-          row.sel:SetAlpha(0)
+          chip:Hide()
         end
-        local g, col = Grade(e.diff, e.eq)
-        row.t1:SetText(ItemLinkOf(e.id) .. "  |c" .. col .. g .. " +" .. string.format("%.1f", e.diff) .. "|r")
-        local q = Q[e.qid]
-        local prefix = ""
-        if #e.chain > 1 then prefix = "선행 " .. (#e.chain - 1) .. "단계 → " end
-        row.t2:SetText(SlotLabel(e.loc) .. " | " .. prefix .. q[F.NAME] .. " (Lv" .. (q[F.LVL] or "?") .. ")")
-        local dist = K.Measure(e.map, e.target[4], e.target[5])
-        local where = e.target[6] .. " (" .. string.format("%.0f, %.0f", e.target[4], e.target[5]) .. ") " .. K.MapName(e.map)
-        if dist then where = where .. " " .. math.floor(dist) .. "야드" end
-        local why = DiffText(e.cb, e.eb, W[(CurrentRole())])
-        row.t3:SetText((e.kind == "turnin" and "|cff66ff66[제출]|r " or "|cffffd100[수락]|r ") .. where
-          .. ((why ~= "") and ("\n|cffaaaaaa근거: " .. why .. "|r") or ""))
+      end
+      local q = Q[e.qid]
+      local tag = (e.kind == "turnin") and Col(INK.good, "제출") or Col(INK.warn, "수락")
+      local extra = "Lv" .. tostring(q[F.LVL] or "?")
+      if #e.chain > 1 then extra = extra .. " · 선행 " .. (#e.chain - 1) .. "단계" end
+      c.quest:SetText(tag .. "  " .. q[F.NAME] .. "  " .. Col(INK.off, extra))
+      local t = e.target
+      local where = Col(INK.label, tostring(t[6] or "?")) .. Col(INK.off, "  ·  " .. K.MapName(e.map) .. "  ·  " .. string.format("%.0f, %.0f", t[4], t[5]))
+      local dist = K.Measure(e.map, t[4], t[5])
+      if dist then where = where .. Col(INK.off, "  ·  " .. math.floor(dist) .. "야드") end
+      c.where:SetText(where)
+      local fo = K.GetForced and K.GetForced()
+      c.active = fo and fo.key == ("gear" .. e.qid) and true or false
+      c.go.fs:SetText(c.active and "안내 취소" or "길 안내")
+      if c.active then S.Solid(c.go.bg, INK.bad, 0.30) c.go.baseC, c.go.baseA = INK.bad, 0.30
+      else
+        local ac = S.Accent()
+        S.Solid(c.go.bg, ac, 0.28) c.go.baseC, c.go.baseA = ac, 0.28
+      end
+    else
+      c.e = nil
+      c:Hide()
+      f.empty:SetText(pendingCount > 0 and "아이템 정보를 읽는 중입니다. 잠시 뒤 저절로 다시 계산합니다."
+        or "지금 착용한 장비보다 확실히 좋은 퀘스트 보상이 없습니다.\n레벨이 오르거나 퀘스트를 끝내면 다시 찾아봅니다.")
+      f.empty:Show()
+    end
+    -- 다른 추천 (카드에 보인 것 빼고)
+    local rest = {}
+    for _, r in ipairs(results) do if r ~= e then rest[#rest + 1] = r end end
+    if offset > #rest - NL then offset = #rest - NL end
+    if offset < 0 then offset = 0 end
+    if #rest > 0 then
+      f.restCap:SetText("다른 추천" .. (#rest > NL and Col(INK.off, "  (휠로 넘기기 " .. (offset + 1) .. "~" .. math.min(#rest, offset + NL) .. " / " .. #rest .. ")") or ""))
+      f.restCap:Show()
+    else
+      f.restCap:Hide()
+    end
+    for i = 1, NL do
+      local row, r = rows[i], rest[offset + i]
+      if r then
+        row.e = r
+        row.icon:SetTexture(IconOf(r.id))
+        row.name:SetText(Plain(ItemLinkOf(r.id)))
+        local g = Grade(r.diff, r.eq)
+        local gc = GRADE_INK[g] or INK.off
+        local right = SlotLabel(r.loc) .. "  " .. Col(gc, "●") .. " " .. g
+        local dist = K.Measure(r.map, r.target[4], r.target[5])
+        right = right .. "  ·  " .. (dist and (math.floor(dist) .. "야드") or K.MapName(r.map))
+        row.right:SetText(right)
+        local fo = K.GetForced and K.GetForced()
+        if fo and fo.key == ("gear" .. r.qid) then row.mark:Show() else row.mark:Hide() end
         row:Show()
       else
         row.e = nil
         row:Hide()
       end
     end
-    local msg = #results .. "개 추천"
-    if pendingCount > 0 then msg = msg .. " / 아이템 정보 읽는 중 " .. pendingCount .. "개" end
-    gframe.count:SetText(msg)
-    SyncScroll(#results)
-    if #results == 0 then
-      local dg = ""
-      if stat and stat.total then
-        dg = "\n\n|cff888888진단: 보상퀘스트 " .. stat.total .. " / 완료 " .. stat.done .. " / 레벨초과 " .. stat.lvl
-          .. "\n보상 " .. stat.items .. " / 요구레벨초과 " .. stat.req .. " / 사용불가 " .. stat.unusable .. " / 슬롯없음 " .. stat.slot
-          .. " / 보유 " .. stat.owned .. "\n읽는중 " .. stat.pend .. " / 개선부족 " .. stat.weak .. " / 선행없음 " .. stat.nochain .. " / 위치없음 " .. stat.nomap .. "|r"
-      end
-      gframe.empty:SetText((pendingCount > 0 and "아이템 정보를 읽는 중입니다. 잠시 후 자동으로 갱신됩니다."
-        or "지금 착용한 장비보다 확실히 좋은 퀘스트 보상이 없습니다.") .. dg)
-      gframe.empty:Show()
-    else
-      gframe.empty:Hide()
-    end
   else
-    for i = 1, ROWS do rows[i]:Hide() end
-    gframe.empty:Hide()
-    local log = db().gearLog or {}
-    gframe.count:SetText("장비 교체 기록 " .. #log .. "개")
-    do
-      local mxo = #log - ROWS
-      if mxo < 0 then mxo = 0 end
-      if offset > mxo then offset = mxo end
-      if offset < 0 then offset = 0 end
+    f.card:Hide()
+    f.empty:Hide()
+    f.restCap:Hide()
+    for i = 1, NL do rows[i]:Hide() end
+    f.count:SetText("최근 60개까지")
+    local mxo = #log - LOGN
+    if mxo < 0 then mxo = 0 end
+    if offset > mxo then offset = mxo end
+    if offset < 0 then offset = 0 end
+    if #log == 0 then
+      f.empty:SetText("아직 장비를 바꾼 기록이 없습니다.\n장비를 바꾸면 무엇이 얼마나 달라졌는지 여기에 남습니다.")
+      f.empty:Show()
     end
-    SyncScroll(#log)
-    for i = 1, ROWS do
+    for i = 1, LOGN do
       local row = logRows[i]
       local e = log[#log - i + 1 - offset]
       if e then
-        local newl = e.new or "(비움)"
-        local oldl = e.old or "(없음)"
-        row.t1:SetText("[" .. (SLOT_NAME[e.slot] or e.slot) .. "] " .. newl)
-        row.t2:SetText("이전: " .. oldl)
-        row.t3:SetText((e.text and e.text ~= "") and ("|cffaaaaaa변화: " .. e.text .. "|r") or "")
+        row.t1:SetText(Col(INK.label, (SLOT_NAME[e.slot] or tostring(e.slot))) .. "  " .. Plain(e.new or "(비움)"))
+        row.t2:SetText("이전: " .. Plain(e.old or "(없음)") .. ((e.t and e.t > 0 and date) and ("  ·  " .. date("%m/%d %H:%M", e.t)) or ""))
+        row.t3:SetText((e.text and e.text ~= "") and e.text or "")
         row:Show()
       else
         row:Hide()
@@ -658,51 +797,36 @@ local function RefreshGear()
   end
 end
 
-local function Rounded(b, r, g, bl, a)
-  if b.SetBackdrop then
-    b:SetBackdrop({
-      bgFile = "Interface\\Buttons\\WHITE8X8",
-      edgeFile = "Interface\\Buttons\\WHITE8X8",
-      tile = false, edgeSize = 1,
-    })
-    b:SetBackdropColor(r, g, bl, a or 1)
-    b:SetBackdropBorderColor(0.20, 0.20, 0.22, 1)
-  elseif b.bgtex then
-    b.bgtex:SetTexture("Interface\\Buttons\\WHITE8X8")
-    b.bgtex:SetVertexColor(r, g, bl, a or 1)
-  end
+-- 만들기 도우미
+local function NewFS(parent, size, bold, c, w, justify)
+  local fs = parent:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  pcall(fs.SetFont, fs, bold and S.FONT_B or S.FONT_R, size, "")
+  if c then fs:SetTextColor(c[1], c[2], c[3]) end
+  if w then fs:SetWidth(w) end
+  fs:SetJustifyH(justify or "LEFT")
+  return fs
 end
-local function RoundButton(parent, text, w, h, base, hover, fn)
-  local b = CreateFrame("Button", nil, parent, BackdropTemplateMixin and "BackdropTemplate" or nil)
+local function NoWrap(fs) pcall(fs.SetWordWrap, fs, false) return fs end
+
+-- 옅은 면 버튼 (baseC/baseA = 평소, 마우스를 올리면 조금 진하게)
+local function WashBtn(parent, w, h, size, bold)
+  local b = CreateFrame("Button", nil, parent)
   b:SetWidth(w)
   b:SetHeight(h)
-  if not b.SetBackdrop then
-    b.bgtex = b:CreateTexture(nil, "BACKGROUND")
-    b.bgtex:SetAllPoints()
-  end
-  b.base, b.hover = base, hover
-  Rounded(b, base[1], base[2], base[3])
-  b.label = b:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-  b.label:SetPoint("CENTER", b, "CENTER", 0, 0)
-  b.label:SetText(text)
-  b:SetScript("OnEnter", function(self) local c = b.hover Rounded(b, c[1], c[2], c[3]) end)
-  b:SetScript("OnLeave", function(self) local c = b.base Rounded(b, c[1], c[2], c[3]) end)
-  b:SetScript("OnClick", fn)
-  return b
-end
-function K_SetRoundColor(b, base, hover)
-  b.base, b.hover = base, hover
-  Rounded(b, base[1], base[2], base[3])
-end
-
-local function MakeBtn(parent, text, w, x, y, fn)
-  local b = CreateFrame("Button", nil, parent, "UIPanelButtonTemplate")
-  b:SetWidth(w)
-  b:SetHeight(22)
-  b:SetPoint("BOTTOMLEFT", parent, "BOTTOMLEFT", x, y)
-  b:SetText(text)
-  b:SetScript("OnClick", fn)
-  if KQG.Skin then KQG.Skin.FlatButton(b) end   -- (0.41.0)
+  b.bg = b:CreateTexture(nil, "BACKGROUND")
+  b.bg:SetAllPoints(b)
+  b.baseC, b.baseA = { 1, 1, 1 }, 0.05
+  S.Solid(b.bg, b.baseC, b.baseA)
+  b.fs = NewFS(b, size or 12, bold, INK.text, nil, "CENTER")
+  b.fs:SetPoint("CENTER", b, "CENTER", 0, 0)
+  b:SetScript("OnEnter", function()
+    S.Solid(b.bg, b.baseC, b.baseA + 0.08)
+    if b.tip then pcall(b.tip, b) end
+  end)
+  b:SetScript("OnLeave", function()
+    S.Solid(b.bg, b.baseC, b.baseA)
+    if GameTooltip then GameTooltip:Hide() end
+  end)
   return b
 end
 
@@ -719,10 +843,84 @@ local function CycleRole()
   gearDirty = true
 end
 
+local function BuildCard(f)
+  local c = CreateFrame("Frame", nil, f)
+  c:SetWidth(GIW)
+  c:SetHeight(176)
+  c:SetPoint("TOPLEFT", f, "TOPLEFT", GPAD, -108)
+  c.bg = c:CreateTexture(nil, "BACKGROUND")
+  c.bg:SetAllPoints(c)
+  S.Solid(c.bg, { 1, 1, 1 }, 0.045)
+  c.cap = NewFS(c, 10, false, INK.off)
+  c.cap:SetPoint("TOPLEFT", c, "TOPLEFT", 10, -8)
+  c.cap:SetText("가장 좋은 업그레이드")
+  -- 아이콘 (마우스를 올리면 아이템 정보)
+  c.ib = CreateFrame("Button", nil, c)
+  c.ib:SetWidth(36)
+  c.ib:SetHeight(36)
+  c.ib:SetPoint("TOPLEFT", c, "TOPLEFT", 10, -24)
+  c.icon = c.ib:CreateTexture(nil, "ARTWORK")
+  c.icon:SetAllPoints(c.ib)
+  c.ib:SetScript("OnEnter", function() if c.e then ShowItemTip(c.ib, c.e.id) end end)
+  c.ib:SetScript("OnLeave", function() if GameTooltip then GameTooltip:Hide() end end)
+  c.name = NoWrap(NewFS(c, 14, true, INK.title, GIW - 20 - 46 - 70))
+  c.name:SetPoint("TOPLEFT", c, "TOPLEFT", 56, -26)
+  c.sub = NoWrap(NewFS(c, 11, false, INK.off, GIW - 20 - 46))
+  c.sub:SetPoint("TOPLEFT", c, "TOPLEFT", 56, -45)
+  c.grade = CreateFrame("Frame", nil, c)
+  c.grade:SetHeight(18)
+  c.grade:SetWidth(60)
+  c.grade:SetPoint("TOPRIGHT", c, "TOPRIGHT", -10, -26)
+  c.grade.bg = c.grade:CreateTexture(nil, "BACKGROUND")
+  c.grade.bg:SetAllPoints(c.grade)
+  c.grade.fs = NewFS(c.grade, 11, true, INK.good, nil, "CENTER")
+  c.grade.fs:SetPoint("CENTER", c.grade, "CENTER", 0, 0)
+  c.chips = {}
+  for i = 1, 4 do
+    local ch = CreateFrame("Frame", nil, c)
+    ch:SetHeight(17)
+    ch.bg = ch:CreateTexture(nil, "BACKGROUND")
+    ch.bg:SetAllPoints(ch)
+    ch.fs = NewFS(ch, 11, false, INK.good, nil, "CENTER")
+    ch.fs:SetPoint("CENTER", ch, "CENTER", 0, 0)
+    ch:Hide()
+    c.chips[i] = ch
+  end
+  c.quest = NoWrap(NewFS(c, 12, false, INK.text, GIW - 20))
+  c.quest:SetPoint("TOPLEFT", c, "TOPLEFT", 10, -104)
+  c.where = NoWrap(NewFS(c, 11, false, INK.off, GIW - 20))
+  c.where:SetPoint("TOPLEFT", c, "TOPLEFT", 10, -122)
+  c.go = WashBtn(c, GIW - 20 - 86, 24, 12, true)
+  c.go:SetPoint("BOTTOMLEFT", c, "BOTTOMLEFT", 10, 10)
+  c.go:SetScript("OnClick", function()
+    local e = c.e
+    if not e then return end
+    if c.active then
+      K.SetForced(nil)
+      Print("안내 취소")
+    else
+      Target(e)
+    end
+    RefreshGear()
+  end)
+  c.no = WashBtn(c, 80, 24, 12)
+  c.no:SetPoint("BOTTOMRIGHT", c, "BOTTOMRIGHT", -10, 10)
+  c.no.fs:SetText("관심 없음")
+  c.no:SetScript("OnClick", function() if c.e then Ignore(c.e) RefreshGear() end end)
+  c.no.tip = function(b)
+    if not GameTooltip then return end
+    GameTooltip:SetOwner(b, "ANCHOR_TOP")
+    GameTooltip:AddLine("관심 없음")
+    GameTooltip:AddLine("이 퀘스트의 보상은 더 추천하지 않습니다. 창 아래에서 되돌릴 수 있습니다.", 0.8, 0.8, 0.8, true)
+    GameTooltip:Show()
+  end
+  f.card = c
+end
+
 local function BuildGear()
-  local f = CreateFrame("Frame", "KQGGearFrame", UIParent, BackdropTemplateMixin and "BackdropTemplate" or nil)
-  f:SetWidth(420)
-  f:SetHeight(560)
+  local f = CreateFrame("Frame", "KQGGearFrame", UIParent)
+  f:SetWidth(GW)
+  f:SetHeight(500)
   f:EnableMouse(true)
   f:EnableMouseWheel(true)
   f:SetScript("OnMouseWheel", function(_, delta)
@@ -731,191 +929,75 @@ local function BuildGear()
     RefreshGear()
   end)
   f:SetPoint("LEFT", UIParent, "LEFT", 60, 0)
-  if f.SetBackdrop then
-    f:SetBackdrop({
-      bgFile = "Interface\\Buttons\\WHITE8X8",
-      edgeFile = "Interface\\Buttons\\WHITE8X8",
-      tile = false, edgeSize = 1,
-    })
-    f:SetBackdropColor(0.078, 0.078, 0.090, 0.92)
-    f:SetBackdropBorderColor(0, 0, 0, 1)
-  end
-  local title = f:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
-  title:SetPoint("TOPLEFT", f, "TOPLEFT", 18, -16)
-  title:SetText("장비 업그레이드 추천")
-  if KQG.Skin then KQG.Skin.Title(title, 16) KQG.Skin.TopLine(f, nil, 2, 1) end   -- (0.41.0)
-  f.count = f:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-  f.count:SetPoint("TOPRIGHT", f, "TOPRIGHT", -18, -44)
-  f.empty = f:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-  f.empty:SetPoint("TOPLEFT", f, "TOPLEFT", 24, -90)
-  f.empty:SetWidth(370)
-  f.empty:SetJustifyH("LEFT")
-
-  for i = 1, ROWS do
-    local y = -64 - (i - 1) * 62
-    local row = CreateFrame("Button", nil, f)
-    row:SetWidth(384)
-    row:SetHeight(60)
-    row:SetPoint("TOPLEFT", f, "TOPLEFT", 18, y)
-    row.sel = row:CreateTexture(nil, "BACKGROUND")
-    row.sel:SetAllPoints()
-    row.sel:SetTexture("Interface\\Buttons\\WHITE8X8")
-    row.sel:SetVertexColor(0.85, 0.72, 0.10, 0.32)
-    row.sel:SetAlpha(0)
-    row.hov = row:CreateTexture(nil, "BACKGROUND")
-    row.hov:SetAllPoints()
-    row.hov:SetTexture("Interface\\Buttons\\WHITE8X8")
-    row.hov:SetVertexColor(0.85, 0.72, 0.10, 0.22)
-    row.hov:Hide()
-    row:RegisterForClicks("LeftButtonUp", "RightButtonUp")
-    row:SetScript("OnEnter", function(s)
-      s = s or this
-      s.hov:Show()
-      if s.e and s.e.id then
-        GameTooltip:SetOwner(s, "ANCHOR_RIGHT")
-        GameTooltip:SetHyperlink("item:" .. s.e.id)
-        GameTooltip:Show()
-      end
-    end)
-    row:SetScript("OnLeave", function(s)
-      s = s or this
-      s.hov:Hide()
-      GameTooltip:Hide()
-    end)
-    row.start = RoundButton(row, "시작", 46, 20, { 0.20, 0.45, 0.70 }, { 0.30, 0.58, 0.85 }, function()
-      local e = row.e
-      if not e then return end
-      if row.active then
-        K.SetForced(nil)
-        Print("안내 취소")
-      else
-        Target(e)
-      end
-      RefreshGear()
-    end)
-    row.start:SetPoint("TOPRIGHT", row, "TOPRIGHT", -4, -3)
-    row.icon = row:CreateTexture(nil, "ARTWORK")
-    row.icon:SetWidth(34)
-    row.icon:SetHeight(34)
-    row.icon:SetPoint("TOPLEFT", row, "TOPLEFT", 2, -3)
-    row.t1 = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    row.t1:SetPoint("TOPLEFT", row, "TOPLEFT", 42, -2)
-    row.t1:SetWidth(288)
-    row.t1:SetJustifyH("LEFT")
-    pcall(row.t1.SetWordWrap, row.t1, false)
-    row.t2 = row:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-    row.t2:SetPoint("TOPLEFT", row.t1, "BOTTOMLEFT", 0, -1)
-    row.t2:SetWidth(288)
-    row.t2:SetJustifyH("LEFT")
-    pcall(row.t2.SetWordWrap, row.t2, false)
-    row.t3 = row:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-    row.t3:SetPoint("TOPLEFT", row.t2, "BOTTOMLEFT", 0, -1)
-    row.t3:SetWidth(340)
-    row.t3:SetJustifyH("LEFT")
-    row:SetScript("OnClick", function(s, button)
-      s = s or this
-      button = button or arg1
-      if not s.e then return end
-      if button == "RightButton" then
-        db().gearIgnore[s.e.qid] = true
-        Print("관심 없음: " .. Q[s.e.qid][F.NAME] .. " (/kqg gear reset 으로 되돌리기)")
-        gearDirty = true
-      end
-    end)
-    row:Hide()
-    rows[i] = row
-
-    local lr = CreateFrame("Frame", nil, f)
-    lr:SetWidth(384)
-    lr:SetHeight(60)
-    lr:SetPoint("TOPLEFT", f, "TOPLEFT", 18, y)
-    lr.t1 = lr:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    lr.t1:SetPoint("TOPLEFT", lr, "TOPLEFT", 4, -2)
-    lr.t1:SetWidth(376)
-    lr.t1:SetJustifyH("LEFT")
-    lr.t2 = lr:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-    lr.t2:SetPoint("TOPLEFT", lr.t1, "BOTTOMLEFT", 0, -1)
-    lr.t2:SetWidth(376)
-    lr.t2:SetJustifyH("LEFT")
-    lr.t3 = lr:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-    lr.t3:SetPoint("TOPLEFT", lr.t2, "BOTTOMLEFT", 0, -1)
-    lr.t3:SetWidth(376)
-    lr.t3:SetJustifyH("LEFT")
-    lr:Hide()
-    logRows[i] = lr
+  f.bg = f:CreateTexture(nil, "BACKGROUND")
+  f.bg:SetPoint("TOPLEFT", f, "TOPLEFT", 1, -1)
+  f.bg:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -1, 1)
+  S.Solid(f.bg, S.BG, 0.95)
+  for _, def in ipairs({ { "TOPLEFT", "TOPRIGHT", "h" }, { "BOTTOMLEFT", "BOTTOMRIGHT", "h" },
+    { "TOPLEFT", "BOTTOMLEFT", "w" }, { "TOPRIGHT", "BOTTOMRIGHT", "w" } }) do
+    local t = f:CreateTexture(nil, "BORDER")
+    t:SetPoint(def[1], f, def[1], 0, 0)
+    t:SetPoint(def[2], f, def[2], 0, 0)
+    if def[3] == "h" then t:SetHeight(1) else t:SetWidth(1) end
+    S.Solid(t, S.BORDER, 1)
   end
 
-  do
-    local sb = CreateFrame("Slider", nil, f)
-    sb:SetOrientation("VERTICAL")
-    sb:SetWidth(12)
-    sb:SetPoint("TOPRIGHT", f, "TOPRIGHT", -8, -64)
-    sb:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -8, 40)
-    sb.track = sb:CreateTexture(nil, "BACKGROUND")
-    sb.track:SetAllPoints()
-    if sb.track.SetColorTexture then sb.track:SetColorTexture(0, 0, 0, 0.55)
-    else sb.track:SetTexture("Interface\\Buttons\\WHITE8X8") sb.track:SetVertexColor(0, 0, 0, 0.55) end
-    sb.thumb = sb:CreateTexture(nil, "OVERLAY")
-    sb.thumb:SetWidth(12)
-    sb.thumb:SetHeight(40)
-    if sb.thumb.SetColorTexture then sb.thumb:SetColorTexture(0.26, 0.25, 0.24, 1)
-    else sb.thumb:SetTexture("Interface\\Buttons\\WHITE8X8") sb.thumb:SetVertexColor(0.26, 0.25, 0.24, 1) end
-    sb:SetThumbTexture(sb.thumb)
-    sb:SetMinMaxValues(0, 1)
-    sb:SetValueStep(1)
-    sb:SetValue(0)
-    sb:SetScript("OnValueChanged", function(self, v)
-      if syncing then return end
-      v = v or arg1 or 0
-      offset = math.floor(v + 0.5)
-      RefreshGear()
-    end)
-    f.scroll = sb
-  end
+  -- 머리: 제목, X, 위쪽 선
+  local title = NewFS(f, 16, true, INK.title)
+  title:SetPoint("TOPLEFT", f, "TOPLEFT", GPAD, -12)
+  title:SetText("추천 장비")
+  f.title = title
+  local x = CreateFrame("Button", nil, f)
+  x:SetWidth(20)
+  x:SetHeight(20)
+  x:SetPoint("TOPRIGHT", f, "TOPRIGHT", -8, -9)
+  x.fs = NewFS(x, 14, true, INK.off, nil, "CENTER")
+  x.fs:SetPoint("CENTER", x, "CENTER", 0, 0)
+  x.fs:SetText("X")
+  x:SetScript("OnEnter", function() x.fs:SetTextColor(1, 1, 1) end)
+  x:SetScript("OnLeave", function() x.fs:SetTextColor(INK.off[1], INK.off[2], INK.off[3]) end)
+  x:SetScript("OnClick", function() f:Hide() end)
+  f.close = x
+  local g1 = f:CreateTexture(nil, "ARTWORK")
+  local gl = S.TopLine(f, g1, 2, 0)
+  gl:ClearAllPoints()
+  gl:SetPoint("TOPLEFT", f, "TOPLEFT", GPAD, -38)
+  gl:SetPoint("TOPRIGHT", f, "TOP", 0, -38)
+  gl.kqgPair:ClearAllPoints()
+  gl.kqgPair:SetPoint("TOPLEFT", f, "TOP", 0, -38)
+  gl.kqgPair:SetPoint("TOPRIGHT", f, "TOPRIGHT", -GPAD, -38)
 
-  local hint = f:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-  hint:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", 18, 18)
-  hint:SetText("시작: 길 안내(다시 누르면 취소) / 오른쪽 클릭: 관심 없음 / 휠: 스크롤")
-
-  -- 닫기 (X)
-  local x = RoundButton(f, "X", 22, 22, { 0.35, 0.12, 0.12 }, { 0.70, 0.18, 0.18 }, function() f:Hide() end)
-  x:SetPoint("TOPRIGHT", f, "TOPRIGHT", -10, -10)
-  -- 역할 선택 콤보
-  local rb = RoundButton(f, "", 250, 22, { 0.055, 0.055, 0.063 }, { 0.18, 0.18, 0.20 }, function()
-    if f.menu:IsShown() then f.menu:Hide() else f.menu:Show() end
-  end)
-  rb:SetPoint("TOPLEFT", f, "TOPLEFT", 16, -38)
-  rb.label:ClearAllPoints()
-  rb.label:SetPoint("LEFT", rb, "LEFT", 8, 0)
-  f.role = rb.label
-  local menu = CreateFrame("Frame", nil, f, BackdropTemplateMixin and "BackdropTemplate" or nil)
-  menu:SetFrameStrata("FULLSCREEN_DIALOG")
-  menu:SetWidth(250)
+  -- 역할 고르기 (알약) + 추천 개수
+  local rb = WashBtn(f, 230, 20, 11)
+  rb:SetPoint("TOPLEFT", f, "TOPLEFT", GPAD, -50)
+  rb.fs:ClearAllPoints()
+  rb.fs:SetPoint("LEFT", rb, "LEFT", 9, 0)
+  rb.fs:SetTextColor(INK.label[1], INK.label[2], INK.label[3])
+  f.role = rb
+  f.count = NoWrap(NewFS(f, 11, false, INK.off, 80, "RIGHT"))
+  f.count:SetPoint("TOPRIGHT", f, "TOPRIGHT", -GPAD, -54)
+  local menu = CreateFrame("Frame", nil, f)
+  pcall(menu.SetFrameStrata, menu, "FULLSCREEN_DIALOG")
+  menu:SetWidth(230)
   local opts = { { nil, "자동 (특성 기준)" } }
   for _, r in ipairs(ROLE_ORDER) do opts[#opts + 1] = { r, ROLE_NAME[r] or r } end
-  menu:SetHeight(#opts * 22 + 8)
-  menu:SetPoint("TOPLEFT", rb, "BOTTOMLEFT", 0, 0)
-  if menu.SetBackdrop then
-    menu:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8X8", edgeFile = "Interface\\Buttons\\WHITE8X8",
-      tile = false, edgeSize = 1 })
-    menu:SetBackdropBorderColor(0, 0, 0, 1)
-    menu:SetBackdropColor(0.055, 0.055, 0.063, 1)
-  end
+  menu:SetHeight(#opts * 20 + 8)
+  menu:SetPoint("TOPLEFT", rb, "BOTTOMLEFT", 0, -2)
+  menu.bg = menu:CreateTexture(nil, "BACKGROUND")
+  menu.bg:SetAllPoints(menu)
+  S.Solid(menu.bg, S.BORDER, 1)
+  menu.in_ = menu:CreateTexture(nil, "BORDER")
+  menu.in_:SetPoint("TOPLEFT", menu, "TOPLEFT", 1, -1)
+  menu.in_:SetPoint("BOTTOMRIGHT", menu, "BOTTOMRIGHT", -1, 1)
+  S.Solid(menu.in_, { 0.11, 0.11, 0.125 }, 0.98)
   for i, o in ipairs(opts) do
-    local ob = CreateFrame("Button", nil, menu)
-    ob:SetWidth(240)
-    ob:SetHeight(22)
-    ob:SetPoint("TOPLEFT", menu, "TOPLEFT", 5, -4 - (i - 1) * 22)
-    local hl = ob:CreateTexture(nil, "BACKGROUND")
-    hl:SetAllPoints()
-    hl:SetTexture("Interface\\Buttons\\WHITE8X8")
-    hl:SetVertexColor(0.30, 0.55, 0.80, 0.35)
-    hl:Hide()
-    ob.label = ob:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    ob.label:SetPoint("LEFT", ob, "LEFT", 6, 0)
-    ob.label:SetText(o[2])
-    ob:SetScript("OnEnter", function() hl:Show() end)
-    ob:SetScript("OnLeave", function() hl:Hide() end)
+    local ob = WashBtn(menu, 222, 20, 12)
+    ob.baseA = 0
+    S.Solid(ob.bg, ob.baseC, 0)
+    ob:SetPoint("TOPLEFT", menu, "TOPLEFT", 4, -4 - (i - 1) * 20)
+    ob.fs:ClearAllPoints()
+    ob.fs:SetPoint("LEFT", ob, "LEFT", 8, 0)
+    ob.fs:SetText(o[2])
     ob:SetScript("OnClick", function()
       db().gearRole = o[1]
       menu:Hide()
@@ -925,7 +1007,124 @@ local function BuildGear()
   end
   menu:Hide()
   f.menu = menu
-  f:SetScript("OnHide", function() menu:Hide() GameTooltip:Hide() end)
+  rb:SetScript("OnClick", function() if menu:IsShown() then menu:Hide() else menu:Show() end end)
+
+  -- 탭: 추천 / 교체 기록
+  local function Tab(x0, key)
+    local t = CreateFrame("Button", nil, f)
+    t:SetHeight(20)
+    t:SetWidth(90)
+    t:SetPoint("TOPLEFT", f, "TOPLEFT", x0, -78)
+    t.fs = NewFS(t, 12, false, INK.off)
+    t.fs:SetPoint("LEFT", t, "LEFT", 0, 1)
+    t.bar = t:CreateTexture(nil, "ARTWORK")
+    t.bar:SetHeight(2)
+    t.bar:SetPoint("BOTTOMLEFT", t, "BOTTOMLEFT", 0, 0)
+    t.bar:SetWidth(30)
+    S.Solid(t.bar, S.ACCENT, 1)
+    t:SetScript("OnClick", function()
+      tab = key
+      offset = 0
+      menu:Hide()
+      RefreshGear()
+    end)
+    return t
+  end
+  f.tabRec = Tab(GPAD, "rec")
+  f.tabLog = Tab(GPAD + 60, "log")
+  f.tabRec:SetWidth(50)
+
+  BuildCard(f)
+  f.empty = NewFS(f, 12, false, INK.label, GIW - 20)
+  f.empty:SetPoint("TOPLEFT", f, "TOPLEFT", GPAD + 10, -120)
+
+  -- 다른 추천
+  f.restCap = NewFS(f, 10, false, INK.off, GIW)
+  f.restCap:SetPoint("TOPLEFT", f, "TOPLEFT", GPAD, -296)
+  for i = 1, NL do
+    local row = CreateFrame("Button", nil, f)
+    row:SetWidth(GIW)
+    row:SetHeight(24)
+    row:SetPoint("TOPLEFT", f, "TOPLEFT", GPAD, -312 - (i - 1) * 26)
+    row.hl = row:CreateTexture(nil, "BACKGROUND")
+    row.hl:SetAllPoints(row)
+    S.Solid(row.hl, { 1, 1, 1 }, 0)
+    row.mark = row:CreateTexture(nil, "ARTWORK")
+    row.mark:SetWidth(2)
+    row.mark:SetPoint("TOPLEFT", row, "TOPLEFT", 0, 0)
+    row.mark:SetPoint("BOTTOMLEFT", row, "BOTTOMLEFT", 0, 0)
+    S.Solid(row.mark, S.ACCENT, 1)
+    row.mark:Hide()
+    row.icon = row:CreateTexture(nil, "ARTWORK")
+    row.icon:SetWidth(20)
+    row.icon:SetHeight(20)
+    row.icon:SetPoint("LEFT", row, "LEFT", 4, 0)
+    row.name = NoWrap(NewFS(row, 12, false, INK.text, 130))
+    row.name:SetPoint("LEFT", row, "LEFT", 30, 0)
+    row.right = NoWrap(NewFS(row, 11, false, INK.off, GIW - 30 - 134, "RIGHT"))
+    row.right:SetPoint("RIGHT", row, "RIGHT", -4, 0)
+    row:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+    row:SetScript("OnEnter", function()
+      S.Solid(row.hl, { 1, 1, 1 }, 0.06)
+      if row.e then ShowItemTip(row, row.e.id) end
+    end)
+    row:SetScript("OnLeave", function()
+      S.Solid(row.hl, { 1, 1, 1 }, 0)
+      if GameTooltip then GameTooltip:Hide() end
+    end)
+    row:SetScript("OnClick", function(s, button)
+      button = button or arg1
+      if not row.e then return end
+      if button == "RightButton" then
+        Ignore(row.e)
+      else
+        selKey = KeyOf(row.e)
+      end
+      RefreshGear()
+    end)
+    row:Hide()
+    rows[i] = row
+  end
+
+  -- 교체 기록 줄
+  for i = 1, LOGN do
+    local lr = CreateFrame("Frame", nil, f)
+    lr:SetWidth(GIW)
+    lr:SetHeight(48)
+    lr:SetPoint("TOPLEFT", f, "TOPLEFT", GPAD, -108 - (i - 1) * 52)
+    lr.t1 = NoWrap(NewFS(lr, 12, false, INK.text, GIW - 8))
+    lr.t1:SetPoint("TOPLEFT", lr, "TOPLEFT", 4, -2)
+    lr.t2 = NoWrap(NewFS(lr, 11, false, INK.off, GIW - 8))
+    lr.t2:SetPoint("TOPLEFT", lr.t1, "BOTTOMLEFT", 0, -2)
+    lr.t3 = NoWrap(NewFS(lr, 11, false, INK.good, GIW - 8))
+    lr.t3:SetPoint("TOPLEFT", lr.t2, "BOTTOMLEFT", 0, -2)
+    lr:Hide()
+    logRows[i] = lr
+  end
+
+  -- 아래: 안내 글, 관심 없음 되돌리기
+  local hint = NewFS(f, 10, false, INK.off)
+  hint:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", GPAD, 14)
+  hint:SetText("줄을 누르면 위 카드에 · 오른쪽 클릭: 관심 없음 · 휠: 넘기기")
+  f.hint = hint
+  local un = CreateFrame("Button", nil, f)
+  un:SetHeight(16)
+  un:SetWidth(130)
+  un:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -GPAD, 12)
+  un.fs = NewFS(un, 10, false, INK.label, 130, "RIGHT")
+  un.fs:SetPoint("RIGHT", un, "RIGHT", 0, 0)
+  un:SetScript("OnEnter", function() un.fs:SetTextColor(1, 1, 1) end)
+  un:SetScript("OnLeave", function() un.fs:SetTextColor(INK.label[1], INK.label[2], INK.label[3]) end)
+  un:SetScript("OnClick", function()
+    db().gearIgnore = {}
+    gearDirty = true
+    Print("관심 없음 표시를 모두 되돌렸습니다.")
+    RefreshGear()
+  end)
+  un:Hide()
+  f.unignore = un
+
+  f:SetScript("OnHide", function() menu:Hide() if GameTooltip then GameTooltip:Hide() end end)
   local acc, lastKey = 0, nil
   f:SetScript("OnUpdate", function(_, el)
     acc = acc + (el or arg1 or 0)
@@ -939,6 +1138,9 @@ local function BuildGear()
   f:Hide()
   gframe = f
 end
+
+K.GearUI = { Refresh = function() RefreshGear() end, Selected = function() return Selected() end,
+  SetTab = function(t) tab = t offset = 0 end, Ignore = function(e) Ignore(e) end }   -- 시험용
 
 function K.ToggleGear()
   if not gframe then return end
