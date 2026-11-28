@@ -3,7 +3,7 @@
 --
 -- 하는 일: 지금 있는 지역에서 "받을 수 있는 퀘스트"와 "제출할 퀘스트"를 가까운 순서로 보여 주고,
 --          다음 목적지 방향을 화살표로 알려 줍니다. 퀘스트 이름/NPC/지역은 모두 한글입니다.
--- 명령어: /kqg (창 열기/닫기)  /kqg 던전  /kqg 추천  /kqg 기록  /kqg 수집  /kqg skip  /kqg back  /kqg arrow  /kqg waypoint  /kqg gray  /kqg gray chain  /kqg 자동기준  /kqg 미리받기  /kqg 정리  /kqg 책  /kqg minimap  /kqg gear  /kqg plan  /kqg debug
+-- 명령어: /kqg (창 열기/닫기)  /kqg 던전  /kqg 추천  /kqg 기록  /kqg 수집  /kqg skip  /kqg back  /kqg arrow  /kqg waypoint  /kqg gray  /kqg gray chain  /kqg 자동기준  /kqg 동선  /kqg 미리받기  /kqg 정리  /kqg 책  /kqg minimap  /kqg gear  /kqg plan  /kqg debug
 
 local Q = KQG_DATA or {}
 local MAP = KQG_MAP or {}
@@ -840,6 +840,8 @@ local function StepDone(g)
   elseif g.kind == "doing" then
     for _, id in ipairs(g.quests) do
       if inLog[id] and not logComplete[id] then return false end
+      -- (0.39.0) 아직 안 받은(또는 포기한) 퀘스트의 목표 단계는 끝난 것이 아님 (한 동선 계획의 "수락 후" 단계)
+      if not inLog[id] and not DoneC(id) then return false end
     end
     return true
   elseif g.kind == "turnin" then
@@ -1031,6 +1033,11 @@ BuildPlan = function(level, m)
     end
   end
   local partyOn = KQG.PartyRank and KQG.PartyHasOrder and KQG.PartyHasOrder()
+  -- (0.39.0) 한 동선 계획(Planner.lua): 수락·목표·제출을 아래 4)에서 한 경로로 정합니다.
+  --   그때는 여기 2~3) 순서 정하기를 빈 목록으로 지나가게 합니다. 파티 퀘스트 중이거나 /kqg 동선 예전이면 지금 방식.
+  local lineOn = KQG.LinePlan and db.routeMode ~= "classic" and not partyOn
+  local lineStops
+  if lineOn then lineStops, stops = stops, {} end
   -- 마을이거나 제출 NPC 근처에 있으면 완료한 퀘스트 제출을 가장 먼저 처리한다
   local resting = IsResting and IsResting() or false
   local near, far = {}, {}
@@ -1089,6 +1096,33 @@ BuildPlan = function(level, m)
           items[#items + 1] = { qid = qid, pts = pts, fit = Fit(ql, level) }
         end
       end
+    end
+  end
+  -- (0.39.0) 한 동선 계획: 수락 NPC, 받은·받을 퀘스트의 목표, 제출을 한 경로로. 계획을 넣었으면 아래 예전 수행 계획은 빈 목록으로 지나감
+  if lineOn then
+    table.sort(items, function(a, b) return a.qid < b.qid end)   -- pairs 순서에 흔들리지 않게
+    local hubList, turnList = {}, {}
+    for _, g in ipairs(lineStops) do
+      if g.kind == "accept" then hubList[#hubList + 1] = g else turnList[#turnList + 1] = g end
+    end
+    table.sort(turnList, function(a, b) return tostring(a.key) < tostring(b.key) end)
+    local partyAct = KQG.PartyActive and KQG.PartyActive()
+    local okL, out = pcall(KQG.LinePlan, {
+      m = m, px = px, py = py, hubs = hubList, turns = turnList, items = items,
+      Q = Q, OBJ = OBJ, F_END = F_END, inLog = inLog, logComplete = logComplete,
+      hard = function(q) return not partyAct and ((Q[q] and Q[q][F_LVL]) or 0) - level >= Guide.HARD_ABOVE end,
+      dist = MapDist, mapOf = UiMapOf, xy = Guide.XY, mk = MkStep, sortQ = SortedQuests,
+    })
+    if okL and type(out) == "table" then
+      for i, g in ipairs(out) do
+        if g.kind == "accept" and (i > 1 or #plan > 0) then g.state = "MOVING_TO_NEXT_QUEST_GIVER" end
+        Add(g)
+      end
+      items = {}
+    else
+      -- 오류가 나면 지금 방식으로: 수락·제출은 가까운 순서, 수행은 아래 예전 계획
+      if ReportBug then ReportBug("동선", tostring(out), "") end
+      for _, g in ipairs(NNOrder(lineStops, function(g) return g.loc[4], g.loc[5] end, px, py)) do Add(g) end
     end
   end
   -- 가까운 목표끼리 같은 구간으로 묶기 (연결 요소)
@@ -1259,6 +1293,7 @@ end
 
 local function Compute()
   lastCompute = GetTime and GetTime() or 0
+  local t0 = debugprofilestop and debugprofilestop()   -- (0.39.0) /kqg debug 계산 시간
   dirty = false
   doneCache = {}
   chainCache = {}
@@ -1578,6 +1613,7 @@ local function Compute()
       end
     end
   end
+  if t0 then Guide.computeMs = debugprofilestop() - t0 end
 end
 
 -- 문구 --------------------------------------------------------------------------
@@ -1612,6 +1648,7 @@ local function StepTitle(g)
   else tag = "|cffd18a00[수락]|r " end
   if g.chain then tag = tag .. "|cff4a9fc7[연계]|r " end
   if g.prepick then tag = tag .. "|cff10d0a0[미리 받기]|r " end
+  if g.planned then tag = tag .. "|cffa4abb6(수락 후)|r " end   -- (0.39.0) 아직 안 받은 퀘스트의 목표·제출
   local t = tag .. first[F_NAME]
   if more > 0 then t = t .. " 외 " .. more .. "개" end
   for _, id in ipairs(g.quests) do
@@ -3387,6 +3424,14 @@ SlashCmdList["KQG"] = function(msg)
     db.autoAnchor = (db.autoAnchor == false)
     Print("추천 지역에 도착하면 기준 지역 자동 전환 " .. (db.autoAnchor ~= false and "켜짐" or "꺼짐")
       .. " (꺼져 있으면 갱신 버튼으로 바꿉니다)")
+  elseif msg == "동선" or msg == "동선 새" or msg == "동선 예전" or msg == "route" or msg == "route new" or msg == "route classic" then
+    -- (0.39.0) 한 동선 계획(Planner.lua) / 예전 방식
+    if msg == "동선 예전" or msg == "route classic" then db.routeMode = "classic"
+    elseif msg == "동선 새" or msg == "route new" then db.routeMode = nil end
+    if KQG.Planner then KQG.Planner.last = nil end
+    dirty = true
+    Print("동선 계획: " .. (db.routeMode == "classic" and "예전 방식 (수락 NPC를 먼저 돌고 목표)" or "한 동선 (수락·목표·제출을 한 경로로)")
+      .. "  바꾸기: /kqg 동선 새 · /kqg 동선 예전")
   elseif msg == "미리받기" or msg == "prepick" then
     db.prepick = (db.prepick == false)
     dirty = true
@@ -3479,6 +3524,12 @@ SlashCmdList["KQG"] = function(msg)
       end
     end
     Print("미리 받기 후보 " .. pn .. "개" .. (db.prepick == false and " (꺼짐: /kqg 미리받기)" or ""))
+    -- (0.39.0) 동선 계획과 계산 시간
+    local ps = KQG.Planner and KQG.Planner.stats
+    local HOW = { new = "새로 계산", kept = "지난 순서 유지", better = "더 짧은 길로 바꿈", stray = "경로를 벗어나 다시 계산" }
+    Print("동선: " .. (db.routeMode == "classic" and "예전 방식" or "한 동선")
+      .. (ps and (" / 지점 " .. ps.nodes .. "개 / 거리 약 " .. string.format("%.0f", ps.cost) .. "야드 / " .. (HOW[ps.how] or tostring(ps.how))) or "")
+      .. (Guide.computeMs and string.format(" / 계산 %.1fms", Guide.computeMs) or ""))
   else
     if frame:IsShown() then frame:Hide() else frame:Show() end
   end
