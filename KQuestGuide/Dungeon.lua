@@ -131,6 +131,9 @@ end
 
 ---------------------------------------------------------------------------
 -- 던전 퀘스트 창 (0.26.0)
+--   (0.43.0) 새 모양: 너비 600. 왼쪽은 지금 가기 좋은 순(Fit: good·soon·low·past·done·off)과 색 점,
+--     오른쪽은 머리 카드(상태 알약, 입장·권장·입구, [입구 길 안내], 진행 막대), 밑줄 필터 탭,
+--     구역 제목(밖에서·안에서·확인 필요)으로 나눈 두 줄짜리 퀘스트 줄과 상태 알약. 줄 목록 자료(BuildRows의 text 배지)는 그대로이고 툴팁에 씁니다.
 --   왼쪽: 던전 목록 (진영 문장, 이름, 입장 레벨, 내 퀘스트 완료/전체)
 --   오른쪽: 고른 던전의 퀘스트
 --     · (0.37.0) 맨 앞에 수락 위치 배지: [던전 외부] [던전 내부] [외부 연계] [내부 연계] [위치 확인 필요]
@@ -155,10 +158,7 @@ local SRC_LINE = "던전·레벨: Dungeon Codex · 추가 퀘스트·공격대·
 local C_TEXT = { 0.949, 0.933, 0.902 }
 local C_MUTED = { 0.55, 0.51, 0.45 }
 local C_ACCENT = { 0.72, 0.70, 0.66 }
-local C_SEL = { 0.26, 0.25, 0.24 }
 local C_BG = { 0.078, 0.078, 0.090 }
-local C_DONE = { 0.24, 0.50, 0.30 }
-local C_GOLD = { 1.0, 0.82, 0.0 }
 -- (0.37.0) 수락 위치 배지: 그 던전 퀘스트를 실제로 받는 곳 기준 (DungeonData의 acc 칸)
 local ACC = {
   E = { "[던전 외부]", { 0.30, 0.85, 0.45 } },
@@ -288,11 +288,6 @@ local function QState(id)
   if KQG.InLog(id) then return KQG.LogComplete(id) and "complete" or "accepted" end
   return "none"
 end
-local STATE_BADGE = {
-  done = Hex(C_DONE) .. "완료|r",
-  complete = Hex(C_GOLD) .. "제출 가능|r",
-  accepted = "|cff4db8e0받음|r",
-}
 
 local function Coord(s)
   if s and s[4] and s[4] >= 0 then return string.format("(%.0f, %.0f)", s[4], s[5] or 0) end
@@ -451,9 +446,14 @@ local function BuildRows(d, filter)
 end
 
 local win
+local S = KQG.Skin
 local list, offset, offL, sel = {}, 0, 0, nil
-local LROWS, RROWS, ROW_H = 19, 16, 22
-local W, LEFT_W = 740, 256
+local order = {} -- (0.43.0) 왼쪽 목록 순서: 지금 가기 좋은 던전부터
+-- (0.43.0) 새 모양: 너비 600, 왼쪽 목록 190
+local W, H, LEFT_W = 600, 540, 190
+local LROWS, ROW_H = 17, 22
+local LIST_TOP, LIST_BOTTOM = -150, -488 -- 오른쪽 퀘스트 목록 자리 (창 위에서)
+local QROW_H, SEC_H, POOL = 34, 22, 16
 
 -- (0.37.0) 수락 위치 필터: "all" | "ext" | "int" (저장 칸 dungeonFilter, 없으면 전체)
 local function CurFilter()
@@ -479,36 +479,197 @@ local function SetForcedTo(id)
   return true
 end
 
+-- (0.43.0) 던전 입구로 길 안내 (DungeonData의 ent 칸: 지도 번호, x, y). 다시 누르면 취소
+local function EntKey(d) return "dgent" .. tostring(d.key) end
+local function EntGuided(d)
+  local fo = KQG.GetForced and KQG.GetForced()
+  return fo ~= nil and fo.key == EntKey(d)
+end
+local function GuideEntrance(d)
+  if not (d and d.ent and KQG.SetForced) then return false end
+  if EntGuided(d) then
+    KQG.SetForced(nil)
+    Print("입구 안내를 껐습니다: " .. DName(d))
+    return true
+  end
+  local e = d.ent
+  KQG.SetForced({ kind = "travel", key = EntKey(d), loc = { "n", 0, nil, e[2], e[3], DName(d) .. " 입구" }, map = e[1],
+    quests = {}, label = "[던전 입구] " .. DName(d) })
+  Print(string.format("입구 안내 시작: %s (%.0f, %.0f, %s)", DName(d), e[2], e[3], KQG.MapName and KQG.MapName(e[1]) or "?"))
+  return true
+end
+
+-- (0.43.0) 지금 이 던전에 가기 좋은지: "good" | "soon" | "low" | "past" | "done" | "off"
+--   권장 레벨은 Evaluate(가장 높은 퀘스트 레벨 - 1)를 먼저 쓰고, 없으면 Dungeon Codex 권장 레벨 가운데 값
+local FIT_INK = { good = S.INK.good, soon = S.INK.warn, low = S.INK.bad, past = S.INK.off, done = S.INK.off, off = S.INK.off }
+local FIT_RANK = { good = 1, soon = 2, low = 3, past = 4, done = 5, off = 6 }
+local function Fit(d, level)
+  local _, dn, tt, cnt = BuildRows(d)
+  local e = d.area and not d.wing and Evaluate(d.area) or nil
+  local rec = (e and e.recommend) or (d.lv and d.lv[2] and d.lv[2] > 0 and d.lv[2]) or nil
+  local cls
+  if d.up then cls = "off"
+  elseif tt > 0 and dn >= tt then cls = "done"
+  elseif tt == 0 or not rec then cls = "off"
+  elseif d.lv and d.lv[3] and d.lv[3] > 0 and level > d.lv[3] + 2 then cls = "past"
+  elseif level >= rec then cls = "good"
+  elseif level >= rec - PREP_RANGE then cls = "soon"
+  else cls = "low" end
+  return cls, rec, dn, tt, cnt
+end
+local function FitText(d, cls, rec, tt)
+  if cls == "good" then return "지금 가기 좋음" end
+  if cls == "soon" then return string.format("%d레벨부터 · 지금은 미리 받기", rec) end
+  if cls == "low" then return string.format("%d레벨부터 권장", rec) end
+  if cls == "past" then return "레벨 지남" end
+  if cls == "done" then return "모두 완료" end
+  if d.up then return "개방 예정" end
+  if tt == 0 then return "받을 퀘스트 없음" end
+  return "레벨 정보 없음"
+end
+
+local function BuildOrder(level)
+  order = {}
+  local info = {}
+  for i, d in ipairs(DD) do
+    local cls, _, dn, tt = Fit(d, level)
+    info[d] = { cls = cls, i = i }
+    order[#order + 1] = { d = d, cls = cls, dn = dn, tt = tt }
+  end
+  table.sort(order, function(a, b)
+    local ra, rb = FIT_RANK[a.cls] or 9, FIT_RANK[b.cls] or 9
+    if ra ~= rb then return ra < rb end
+    local la, lb = (a.d.lv and a.d.lv[1]) or 0, (b.d.lv and b.d.lv[1]) or 0
+    if la ~= lb then return la < lb end
+    return info[a.d].i < info[b.d].i
+  end)
+end
+
+-- (0.43.0) 상태 알약 (완료·제출 가능·받음, 선행 필요, 레벨 부족)
+local STATE_PILL = {
+  done = { "완료", S.INK.off },
+  complete = { "제출 가능", S.INK.good },
+  accepted = { "받음", S.INK.blue },
+}
+local function RowPill(it, level)
+  if it.header then
+    local cnt = 0
+    for _, c in ipairs(it.chain) do if KQG.IsDone(c) then cnt = cnt + 1 end end
+    if it.state == "done" then return STATE_PILL.done end
+    return { string.format("%d/%d단계 %s", cnt, #it.chain, it.open and "-" or "+"), S.INK.label, true }
+  end
+  if STATE_PILL[it.state] then return STATE_PILL[it.state] end
+  local r = Q[it.id]
+  if r and UnmetPrereq(r) then return { "선행 필요", S.INK.warn } end
+  local mn = (r and r[F.MIN]) or (it.cq and it.cq.min) or 0
+  if mn > level then return { mn .. "레벨부터", S.INK.off } end
+  return nil
+end
+
+-- 둘째 줄: 받는 곳 (NPC · 지역 (좌표)), 연계면 다음 단계
+local function SubText(it)
+  local id = it.id
+  local r = Q[id]
+  local parts = {}
+  if r then
+    local s = r[F.START]
+    if not s then parts[#parts + 1] = "받는 곳 정보 없음"
+    elseif s[3] and IsDungeonZoneAny(s[3]) then parts[#parts + 1] = (s[6] and (s[6] .. " · ") or "") .. "던전 안"
+    elseif s[1] == "i" then parts[#parts + 1] = "아이템「" .. (s[6] or "?") .. "」로 시작"
+    else parts[#parts + 1] = (s[6] or "?") .. " · " .. (s[3] and ZoneName(s[3]) or "") .. " " .. Coord(s) end
+  else
+    local cq = it.cq or codexQ[id]
+    if cq and cq.item then parts[#parts + 1] = "아이템「" .. ItemName(cq.item) .. "」로 시작"
+    elseif cq and cq.g then parts[#parts + 1] = cq.g .. (cq.zm and KQG.MapName and (" · " .. KQG.MapName(cq.zm)) or "")
+    else parts[#parts + 1] = "받는 곳 정보 없음" end
+  end
+  local lv = (r and r[F.LVL]) or (it.cq and it.cq.lv)
+  if lv and lv > 0 then parts[#parts + 1] = "레벨 " .. lv end
+  if it.header and it.state ~= "done" then
+    for _, c in ipairs(it.chain) do
+      if not KQG.IsDone(c) then
+        if c ~= id then parts[#parts + 1] = "다음: " .. QTitle(c) end
+        break
+      end
+    end
+  end
+  return table.concat(parts, " · ")
+end
+
+local SECTION = { "가기 전에 받을 퀘스트", "던전 안에서 받는 퀘스트", "받는 곳 확인이 필요한 퀘스트" }
+-- 줄 목록에 구역 제목을 끼워 넣은 화면 목록
+local function DisplayList(d, rows)
+  local out, last = {}, nil
+  for _, it in ipairs(rows) do
+    if not it.child then
+      local g = ACC_ORDER[it.acc or "U"] or 3
+      if g ~= last then
+        out[#out + 1] = { section = SECTION[g] }
+        last = g
+      end
+      if it.header then it.open = expanded[d.key .. ":" .. it.id] == true end
+    end
+    out[#out + 1] = it
+  end
+  return out
+end
+
+local function Ink(fs, c) fs:SetTextColor(c[1], c[2], c[3]) end
+local function NewPill(parent)
+  local p = CreateFrame("Frame", nil, parent)
+  p:SetSize(40, 16)
+  p.bg = p:CreateTexture(nil, "BACKGROUND")
+  p.bg:SetAllPoints()
+  p.fs = SetF(p:CreateFontString(nil, "OVERLAY"), 11)
+  p.fs:SetPoint("CENTER")
+  p:Hide()
+  return p
+end
+local function SetPill(p, def)
+  if not def then p:Hide() return end
+  p.fs:SetText(def[1])
+  Ink(p.fs, def[2])
+  p:SetWidth(math.max(24, (p.fs:GetStringWidth() or 30) + 14))
+  if def[3] then Solid(p.bg, 0, 0, 0, 0) else Solid(p.bg, def[2][1], def[2][2], def[2][3], 0.15) end
+  p:Show()
+end
+local function FlatBtn(parent, w, h, text)
+  local b = CreateFrame("Button", nil, parent)
+  b:SetSize(w, h)
+  b.bg = b:CreateTexture(nil, "BACKGROUND")
+  b.bg:SetAllPoints()
+  Solid(b.bg, 1, 1, 1, 0.06)
+  b.fs = SetF(b:CreateFontString(nil, "OVERLAY"), 11)
+  b.fs:SetPoint("CENTER")
+  b.fs:SetText(text or "")
+  Ink(b.fs, S.INK.text)
+  b:SetScript("OnEnter", function() Solid(b.bg, 1, 1, 1, 0.12) end)
+  b:SetScript("OnLeave", function() Solid(b.bg, 1, 1, 1, 0.06) end)
+  return b
+end
+
 local RenderRight
 
 local function RenderLeft()
   local level = UnitLevel("player") or 1
-  local maxOff = math.max(0, #DD - LROWS)
+  BuildOrder(level)
+  local maxOff = math.max(0, #order - LROWS)
   if offL > maxOff then offL = maxOff end
   if offL < 0 then offL = 0 end
   for i = 1, LROWS do
     local row = win.left[i]
-    local d = DD[i + offL]
-    row.d = d
-    if d then
-      local fac = DungeonFaction(d)
-      Shown(row.iconA, fac == "A" or fac == "AH")
-      Shown(row.iconH, fac == "H" or fac == "AH")
-      row.iconA:ClearAllPoints()
-      row.iconH:ClearAllPoints()
-      if fac == "AH" then
-        row.iconA:SetPoint("LEFT", 6, 0) row.iconH:SetPoint("LEFT", 22, 0)
-      else
-        row.iconA:SetPoint("LEFT", 14, 0) row.iconH:SetPoint("LEFT", 14, 0)
-      end
+    local o = order[i + offL]
+    row.d = o and o.d
+    if o then
+      local d = o.d
+      local c = FIT_INK[o.cls] or S.INK.off
+      Solid(row.dot, c[1], c[2], c[3], 1)
       row.name:SetText(DName(d) .. (d.up and (" " .. Hex(C_MUTED) .. "(개방 예정)|r") or "") .. (d.raid and (" " .. Hex(C_MUTED) .. "(공격대)|r") or ""))
-      row.lv:SetText(d.lv and d.lv[1] > 0 and tostring(d.lv[1]) or "")
-      local _, dn, tt = BuildRows(d)
-      row.cnt:SetText(tt > 0 and (dn .. "/" .. tt) or "-")
-      local near = d.lv and level >= d.lv[1] and level <= d.lv[3]
-      if near then row.name:SetTextColor(C_TEXT[1], C_TEXT[2], C_TEXT[3])
-      else row.name:SetTextColor(C_MUTED[1], C_MUTED[2], C_MUTED[3]) end
-      if d.key == sel then Solid(row.bg, C_SEL[1], C_SEL[2], C_SEL[3], 1) else Solid(row.bg, 0, 0, 0, 0) end
+      if o.cls == "past" or o.cls == "done" or o.cls == "off" then Ink(row.name, C_MUTED) else Ink(row.name, C_TEXT) end
+      row.cnt:SetText(o.tt > 0 and (o.dn .. "/" .. o.tt) or "-")
+      local on = d.key == sel
+      Solid(row.bg, 1, 1, 1, on and 0.07 or 0)
+      Shown(row.mark, on)
       row:Show()
     else
       row:Hide()
@@ -516,73 +677,99 @@ local function RenderLeft()
   end
 end
 
+local function LayoutQuestRow(row, it, level, dkey)
+  row.item = it
+  row.cap:Hide() row.line:Hide()
+  if it.section then
+    row:SetHeight(SEC_H)
+    row.title:Hide() row.sub:Hide() row.strike:Hide() row.pill:Hide()
+    row.cap:SetText(it.section)
+    row.cap:Show()
+    return SEC_H
+  end
+  local x = it.child and 22 or 6
+  row:SetHeight(QROW_H)
+  row.title:ClearAllPoints()
+  row.title:SetPoint("TOPLEFT", row, "TOPLEFT", x, -4)
+  row.title:SetPoint("RIGHT", row, "RIGHT", -92, 0)
+  row.sub:ClearAllPoints()
+  row.sub:SetPoint("TOPLEFT", row, "TOPLEFT", x, -19)
+  row.sub:SetPoint("RIGHT", row, "RIGHT", -8, 0)
+  local done = it.state == "done"
+  row.title:SetText((it.child and (Hex(C_MUTED) .. it.num:gsub("^%d+_", "") .. "단계|r  ") or "") .. QTitle(it.id))
+  if done then Ink(row.title, C_MUTED) else Ink(row.title, C_TEXT) end
+  row.title:Show()
+  row.sub:SetText(SubText(it))
+  Shown(row.sub, not done)
+  SetPill(row.pill, RowPill(it, level))
+  Shown(row.strike, done)
+  if done then
+    local w = math.min(row.title:GetStringWidth() or 0, row.title:GetWidth() or 0)
+    if w < 10 then w = row.title:GetWidth() or 100 end
+    row.strike:ClearAllPoints()
+    row.strike:SetPoint("LEFT", row.title, "LEFT", 0, 0)
+    row.strike:SetWidth(w)
+  end
+  row.line:Show()
+  if done then row:SetHeight(24) return 24 end
+  return QROW_H
+end
+
 RenderRight = function()
   local d = SelD()
   if not d then return end
   local level = UnitLevel("player") or 1
+  win.sub:SetText(string.format("레벨 %d · %s", level, MyFaction() == "h" and "호드" or "얼라이언스"))
   local fac = DungeonFaction(d)
   win.title2:SetText(DName(d))
   Shown(win.facA, fac == "A" or fac == "AH")
   Shown(win.facH, fac == "H" or fac == "AH")
-  win.facH:ClearAllPoints()
-  if fac == "AH" then win.facH:SetPoint("LEFT", win.facA, "RIGHT", 2, 0) else win.facH:SetPoint("LEFT", win.title2, "RIGHT", 8, 0) end
-  local facTxt = fac == "AH" and "공통" or fac == "A" and "얼라이언스" or fac == "H" and "호드" or "정보 없음"
+  win.facA:ClearAllPoints()
+  win.facA:SetPoint("TOPRIGHT", win, "TOPRIGHT", fac == "AH" and -34 or -14, -46)
+  local cls, rec, _, tt = Fit(d, level)
+  SetPill(win.state, { FitText(d, cls, rec, tt), FIT_INK[cls] or S.INK.off })
   local info = {}
-  if d.lv and d.lv[1] > 0 then info[#info + 1] = string.format("입장 %d · 권장 %d~%d", d.lv[1], d.lv[2], d.lv[3]) end
-  info[#info + 1] = "진영: " .. facTxt
-  if d.up then info[#info + 1] = "개방 예정"
-  elseif d.status == "beta" then info[#info + 1] = "베타 데이터" end
-  local e = d.area and not d.wing and Evaluate(d.area)
-  if e then
-    if level >= e.recommend then info[#info + 1] = Hex(C_DONE) .. "퀘스트 몰아서 하기 좋음|r"
-    elseif level >= e.recommend - PREP_RANGE then info[#info + 1] = string.format("|cfff2b851%d레벨부터 · 지금은 미리 받기|r", e.recommend)
-    else info[#info + 1] = string.format("%d레벨부터 권장", e.recommend) end
-  end
-  win.info:SetText(table.concat(info, "  ·  "))
+  if d.lv and d.lv[1] > 0 then info[#info + 1] = "입장 " .. d.lv[1] end
+  if rec then info[#info + 1] = "권장 " .. Hex(S.INK.title) .. rec .. "|r" end
+  if d.ent and KQG.MapName then info[#info + 1] = "입구 " .. KQG.MapName(d.ent[1]) end
+  if d.status == "beta" then info[#info + 1] = "베타 데이터" end
+  win.info:SetText(table.concat(info, " · "))
+  Shown(win.ent, d.ent ~= nil)
+  win.ent.fs:SetText(EntGuided(d) and "안내 취소" or "입구 길 안내")
   local filter = CurFilter()
-  local rows, dn, tt, cnt = BuildRows(d, filter)
-  list = rows
-  win.sum:SetText(tt > 0 and string.format("내 진영 퀘스트 %d개 · 완료 %d개 · 외부 수락 %d · 내부 수락 %d", tt, dn, cnt.ext, cnt.int)
-    or "내가 받을 수 있는 퀘스트가 없습니다.")
+  local rows, dn, total, cnt = BuildRows(d, filter)
+  local got = 0
+  for _, it in ipairs(rows) do if not it.child and (it.state == "accepted" or it.state == "complete") then got = got + 1 end end
+  win.prog:SetText(total > 0 and string.format("%d개 중 %d 완료 · 받음 %d", total, dn, got) or "내가 받을 수 있는 퀘스트가 없습니다.")
+  win.bar:SetWidth(math.max(1, (W - LEFT_W - 26) * (total > 0 and dn / total or 0)))
+  Shown(win.bar, total > 0 and dn > 0)
   for _, b in ipairs(win.filters or {}) do
-    if b.key == filter then b.t:SetTextColor(C_ACCENT[1], C_ACCENT[2], C_ACCENT[3]) Solid(b.bg, C_SEL[1], C_SEL[2], C_SEL[3], 1)
-    else b.t:SetTextColor(C_MUTED[1], C_MUTED[2], C_MUTED[3]) Solid(b.bg, 1, 1, 1, 0.06) end
+    local n = b.key == "ext" and cnt.ext or b.key == "int" and cnt.int or total
+    b.t:SetText(b.label .. " " .. n)
+    if b.key == filter then Ink(b.t, S.INK.title) b.ul:Show() else Ink(b.t, C_MUTED) b.ul:Hide() end
   end
-  local maxOff = math.max(0, #list - RROWS)
+  list = DisplayList(d, rows)
+  local maxOff = math.max(0, #list - 1)
   if offset > maxOff then offset = maxOff end
   if offset < 0 then offset = 0 end
-  for i = 1, RROWS do
+  local y, shown = LIST_TOP, 0
+  for i = 1, POOL do
     local row = win.right[i]
     local it = list[i + offset]
-    row.item = it
-    if it then
-      local x = it.child and 26 or 4
-      row.num:ClearAllPoints()
-      row.num:SetPoint("LEFT", x, 0)
-      row.num:SetText(it.num)
-      Shown(row.exp, it.header == true)
-      row.exp:SetText(expanded[d.key .. ":" .. it.id] and "[-]" or "[+]")
-      row.text:ClearAllPoints()
-      row.text:SetPoint("LEFT", row, "LEFT", x + (it.child and 36 or 30) + (it.header and 26 or 0), 0)
-      row.text:SetPoint("RIGHT", row, "RIGHT", -70, 0)
-      row.text:SetText(it.text)
-      local done = it.state == "done"
-      if done then row.text:SetTextColor(0.55, 0.55, 0.55) else row.text:SetTextColor(C_TEXT[1], C_TEXT[2], C_TEXT[3]) end
-      row.badge:SetText(STATE_BADGE[it.state] or (it.progress and (Hex(C_MUTED) .. it.progress .. "|r")) or "")
-      Shown(row.strike, done)
-      if done then
-        local w = math.min(row.text:GetStringWidth() or 0, row.text:GetWidth() or 0)
-        if w < 10 then w = row.text:GetWidth() or 100 end
-        row.strike:ClearAllPoints()
-        row.strike:SetPoint("LEFT", row.text, "LEFT", 0, 0)
-        row.strike:SetWidth(w)
-      end
+    if it and y - (it.section and SEC_H or QROW_H) >= LIST_BOTTOM then
+      row:ClearAllPoints()
+      row:SetPoint("TOPLEFT", win, "TOPLEFT", LEFT_W + 8, y)
+      y = y - LayoutQuestRow(row, it, level, d.key)
       row:Show()
+      shown = shown + 1
     else
+      row.item = nil
       row:Hide()
     end
   end
-  win.more:SetText(#list > RROWS and string.format("%d~%d / %d (마우스 휠로 넘김)", offset + 1, math.min(#list, offset + RROWS), #list) or "")
+  win.empty:SetText(#rows == 0 and (total > 0 and "이 필터에 맞는 퀘스트가 없습니다." or "이 던전에서 내가 받을 퀘스트가 없습니다.") or "")
+  local more = #list > shown
+  win.more:SetText(more and string.format("%d~%d / %d줄 · 마우스 휠로 넘김", offset + 1, offset + shown, #list) or "")
 end
 
 local function Select(key)
@@ -613,129 +800,199 @@ end
 local function ScrollLeft(dlt) offL = offL - dlt * 3 RenderLeft() end
 local function ScrollRight(dlt) offset = offset - dlt * 3 RenderRight() end
 
+local function QuestTip(self)
+  local it = self.item
+  if not it or it.section then return end
+  local r, cq = Q[it.id], it.cq or codexQ[it.id]
+  GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+  GameTooltip:AddLine(QTitle(it.id), 1, 1, 1)
+  local a = it.acc or "U"
+  local ac = (ACC[a] or ACC.U)[2]
+  GameTooltip:AddLine((ACC[a] or ACC.U)[1] .. " " .. (ACC_DESC[a] or ""), ac[1], ac[2], ac[3], true)
+  if cq and cq.pz and (a == "EC" or a == "IC") then
+    GameTooltip:AddLine("선행 퀘스트 시작 지역: " .. ZoneName(cq.pz), C_TEXT[1], C_TEXT[2], C_TEXT[3], true)
+  end
+  if cq and cq.vs and VS_TEXT[cq.vs] then GameTooltip:AddLine("검증: " .. VS_TEXT[cq.vs], C_MUTED[1], C_MUTED[2], C_MUTED[3], true) end
+  if cq and cq.wu then GameTooltip:AddLine("구역 미확인: 이 던전의 모든 구역에 보여 줍니다.", C_MUTED[1], C_MUTED[2], C_MUTED[3], true) end
+  local lv = (r and r[F.LVL]) or (cq and cq.lv) or 0
+  local mn = (r and r[F.MIN]) or (cq and cq.min) or 0
+  GameTooltip:AddLine(string.format("퀘스트 레벨 %d · 요구 레벨 %d", lv, mn), C_TEXT[1], C_TEXT[2], C_TEXT[3])
+  local s = r and r[F.START]
+  if s then
+    if s[1] == "i" then GameTooltip:AddLine("시작: 아이템「" .. (s[6] or "?") .. "」", C_TEXT[1], C_TEXT[2], C_TEXT[3], true)
+    else GameTooltip:AddLine("받는 곳: " .. (s[6] or "?") .. " · " .. ZoneName(s[3]) .. " " .. Coord(s), C_TEXT[1], C_TEXT[2], C_TEXT[3], true) end
+  elseif cq then
+    if cq.g then GameTooltip:AddLine("주는 NPC: " .. cq.g .. (cq.zm and KQG.MapName and (" · " .. KQG.MapName(cq.zm)) or ""), C_TEXT[1], C_TEXT[2], C_TEXT[3], true) end
+    if cq.t then GameTooltip:AddLine("영어 제목: " .. cq.t, C_MUTED[1], C_MUTED[2], C_MUTED[3], true) end
+    GameTooltip:AddLine("좌표 정보가 없습니다.", C_MUTED[1], C_MUTED[2], C_MUTED[3])
+  end
+  if it.header then
+    GameTooltip:AddLine(string.format("연계 %d단계 (첫 단계부터)", #it.chain), C_MUTED[1], C_MUTED[2], C_MUTED[3])
+    GameTooltip:AddLine("클릭: 연계 펼치기/접기", C_ACCENT[1], C_ACCENT[2], C_ACCENT[3])
+  elseif it.state ~= "done" and s then
+    GameTooltip:AddLine("클릭: 받는 곳으로 길 안내", C_ACCENT[1], C_ACCENT[2], C_ACCENT[3])
+  end
+  GameTooltip:AddLine("퀘스트 정보 출처: " .. (r and SRC_KQG or SRC_CODEX), C_MUTED[1], C_MUTED[2], C_MUTED[3], true)
+  if cq and cq.src == "q" then GameTooltip:AddLine("던전 연결·수락 위치 출처: QuestieDB Forever", C_MUTED[1], C_MUTED[2], C_MUTED[3], true)
+  elseif cq and cq.acc then GameTooltip:AddLine("던전 연결: Dungeon Codex · 수락 위치: QuestieDB Forever", C_MUTED[1], C_MUTED[2], C_MUTED[3], true) end
+  GameTooltip:Show()
+end
+
+local function DungeonTip(self)
+  local d = self.d
+  if not d then return end
+  if d.key ~= sel then Solid(self.bg, 1, 1, 1, 0.05) end
+  GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+  GameTooltip:AddLine(DName(d), 1, 1, 1)
+  if d.lv and d.lv[1] > 0 then GameTooltip:AddLine(string.format("입장 %d레벨 · 권장 %d~%d레벨", d.lv[1], d.lv[2], d.lv[3]), C_TEXT[1], C_TEXT[2], C_TEXT[3]) end
+  if d.ent and KQG.MapName then
+    GameTooltip:AddLine(string.format("입구: %s (%.0f, %.0f)", KQG.MapName(d.ent[1]), d.ent[2], d.ent[3]), C_TEXT[1], C_TEXT[2], C_TEXT[3], true)
+  end
+  local fac = DungeonFaction(d)
+  GameTooltip:AddLine("진영: " .. (fac == "AH" and "공통" or fac == "A" and "얼라이언스" or fac == "H" and "호드" or "정보 없음")
+    .. " (퀘스트를 받을 수 있는 진영 기준)", C_MUTED[1], C_MUTED[2], C_MUTED[3], true)
+  if d.up then GameTooltip:AddLine("아직 열리지 않은 던전입니다.", C_MUTED[1], C_MUTED[2], C_MUTED[3]) end
+  GameTooltip:AddLine(d.raid and "공격대·퀘스트 출처: QuestieDB Forever" or "던전·레벨 출처: Dungeon Codex", C_MUTED[1], C_MUTED[2], C_MUTED[3])
+  GameTooltip:Show()
+end
+
 local function Build()
   win = CreateFrame("Frame", "KQGDungeonFrame", UIParent, BackdropTemplateMixin and "BackdropTemplate" or nil)
-  win:SetSize(W, 52 + LROWS * ROW_H + 30)
+  win:SetSize(W, H)
   win:SetPoint("CENTER", 120, 0)
   win.bg = win:CreateTexture(nil, "BACKGROUND")
   win.bg:SetAllPoints()
   Solid(win.bg, C_BG[1], C_BG[2], C_BG[3], 0.96)
-  local top = win:CreateTexture(nil, "BORDER")
-  top:SetPoint("TOPLEFT") top:SetPoint("TOPRIGHT") top:SetHeight(2)
-  Solid(top, C_ACCENT[1], C_ACCENT[2], C_ACCENT[3], 1)
-  if KQG.Skin then KQG.Skin.TopLine(win, top, 2, 0) end
+  S.TopLine(win, nil, 2, 0)
+  local function HLine(y, x1, x2)
+    local t = win:CreateTexture(nil, "BORDER")
+    t:SetPoint("TOPLEFT", x1 or 0, y) t:SetPoint("TOPRIGHT", x2 or 0, y) t:SetHeight(1)
+    Solid(t, 1, 1, 1, 0.06)
+    return t
+  end
+  HLine(-38)
   local split = win:CreateTexture(nil, "BORDER")
-  split:SetPoint("TOPLEFT", LEFT_W, -44) split:SetPoint("BOTTOMLEFT", LEFT_W, 28) split:SetWidth(1)
-  Solid(split, 1, 1, 1, 0.08)
+  split:SetPoint("TOPLEFT", LEFT_W, -38) split:SetPoint("BOTTOMLEFT", LEFT_W, 40) split:SetWidth(1)
+  Solid(split, 1, 1, 1, 0.06)
   win:SetMovable(true) win:EnableMouse(true) win:RegisterForDrag("LeftButton")
   win:SetScript("OnDragStart", win.StartMoving) win:SetScript("OnDragStop", win.StopMovingOrSizing)
   win:SetFrameStrata("DIALOG") win:SetClampedToScreen(true)
   tinsert(UISpecialFrames, "KQGDungeonFrame")
 
-  local title = SetF(win:CreateFontString(nil, "OVERLAY"), 15, true)
+  local title = win:CreateFontString(nil, "OVERLAY")
+  SetF(title, 15, true)
+  S.Title(title, 15)
   title:SetPoint("TOPLEFT", 14, -12)
-  title:SetTextColor(C_TEXT[1], C_TEXT[2], C_TEXT[3])
   title:SetText("던전 퀘스트")
+  win.sub = SetF(win:CreateFontString(nil, "OVERLAY"), 11)
+  win.sub:SetPoint("LEFT", title, "RIGHT", 10, -1)
+  Ink(win.sub, C_MUTED)
   local close = CreateFrame("Button", nil, win)
   close:SetSize(20, 20)
-  close:SetPoint("TOPRIGHT", -8, -10)
+  close:SetPoint("TOPRIGHT", -8, -9)
   close.t = SetF(close:CreateFontString(nil, "OVERLAY"), 15, true)
   close.t:SetPoint("CENTER")
   close.t:SetText("X")
-  close.t:SetTextColor(C_MUTED[1], C_MUTED[2], C_MUTED[3])
-  close:SetScript("OnEnter", function() close.t:SetTextColor(C_TEXT[1], C_TEXT[2], C_TEXT[3]) end)
-  close:SetScript("OnLeave", function() close.t:SetTextColor(C_MUTED[1], C_MUTED[2], C_MUTED[3]) end)
+  Ink(close.t, C_MUTED)
+  close:SetScript("OnEnter", function() Ink(close.t, C_TEXT) end)
+  close:SetScript("OnLeave", function() Ink(close.t, C_MUTED) end)
   close:SetScript("OnClick", function() win:Hide() end)
 
-  -- 왼쪽 던전 목록
-  for _, h in ipairs({ { "던전", "TOPLEFT", 50 }, { "입장", "TOPRIGHT", LEFT_W - 44 }, { "완료", "TOPRIGHT", LEFT_W - 10 } }) do
-    local fs = SetF(win:CreateFontString(nil, "OVERLAY"), 10)
-    fs:SetPoint(h[2], win, "TOPLEFT", h[3], -34)
-    fs:SetTextColor(C_MUTED[1], C_MUTED[2], C_MUTED[3])
-    fs:SetText(h[1])
-  end
+  -- 왼쪽 던전 목록 (지금 가기 좋은 순)
+  local cap = SetF(win:CreateFontString(nil, "OVERLAY"), 11)
+  cap:SetPoint("TOPLEFT", 12, -46)
+  Ink(cap, S.INK.label)
+  cap:SetText("지금 가기 좋은 순")
   win.left = {}
   for i = 1, LROWS do
     local row = CreateFrame("Button", nil, win)
-    row:SetSize(LEFT_W - 12, ROW_H - 1)
-    row:SetPoint("TOPLEFT", 6, -48 - (i - 1) * ROW_H)
+    row:SetSize(LEFT_W - 2, ROW_H - 1)
+    row:SetPoint("TOPLEFT", 1, -62 - (i - 1) * ROW_H)
     row.bg = row:CreateTexture(nil, "BACKGROUND")
     row.bg:SetAllPoints()
-    row.iconA = row:CreateTexture(nil, "ARTWORK")
-    row.iconA:SetSize(16, 16)
-    row.iconA:SetTexture(ICON_A)
-    row.iconH = row:CreateTexture(nil, "ARTWORK")
-    row.iconH:SetSize(16, 16)
-    row.iconH:SetTexture(ICON_H)
+    row.mark = row:CreateTexture(nil, "ARTWORK")
+    row.mark:SetPoint("TOPLEFT")
+    row.mark:SetPoint("BOTTOMLEFT") row.mark:SetWidth(2)
+    Solid(row.mark, C_ACCENT[1], C_ACCENT[2], C_ACCENT[3], 1)
+    row.mark:Hide()
+    row.dot = row:CreateTexture(nil, "ARTWORK")
+    row.dot:SetSize(6, 6)
+    row.dot:SetPoint("LEFT", 12, 0)
     row.name = SetF(row:CreateFontString(nil, "OVERLAY"), 12)
-    row.name:SetPoint("LEFT", 44, 0)
-    row.name:SetPoint("RIGHT", row, "RIGHT", -64, 0)
+    row.name:SetPoint("LEFT", 26, 0)
+    row.name:SetPoint("RIGHT", row, "RIGHT", -40, 0)
     row.name:SetJustifyH("LEFT")
     row.name:SetWordWrap(false)
-    row.lv = SetF(row:CreateFontString(nil, "OVERLAY"), 12)
-    row.lv:SetPoint("RIGHT", row, "RIGHT", -38, 0)
-    row.lv:SetTextColor(C_GOLD[1], C_GOLD[2], C_GOLD[3])
     row.cnt = SetF(row:CreateFontString(nil, "OVERLAY"), 11)
-    row.cnt:SetPoint("RIGHT", row, "RIGHT", -4, 0)
-    row.cnt:SetTextColor(C_MUTED[1], C_MUTED[2], C_MUTED[3])
+    row.cnt:SetPoint("RIGHT", row, "RIGHT", -10, 0)
+    Ink(row.cnt, C_MUTED)
     row:EnableMouseWheel(true)
     row:SetScript("OnMouseWheel", function(_, dlt) ScrollLeft(dlt) end)
     row:SetScript("OnClick", function(self) if self.d then Select(self.d.key) end end)
-    row:SetScript("OnEnter", function(self)
-      local d = self.d
-      if not d then return end
-      if d.key ~= sel then Solid(self.bg, 1, 1, 1, 0.05) end
-      GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-      GameTooltip:AddLine(DName(d), 1, 1, 1)
-      if d.lv and d.lv[1] > 0 then GameTooltip:AddLine(string.format("입장 %d레벨 · 권장 %d~%d레벨", d.lv[1], d.lv[2], d.lv[3]), C_TEXT[1], C_TEXT[2], C_TEXT[3]) end
-      if d.ent and KQG.MapName then
-        GameTooltip:AddLine(string.format("입구: %s (%.0f, %.0f)", KQG.MapName(d.ent[1]), d.ent[2], d.ent[3]), C_TEXT[1], C_TEXT[2], C_TEXT[3], true)
-      end
-      local fac = DungeonFaction(d)
-      GameTooltip:AddLine("진영: " .. (fac == "AH" and "공통" or fac == "A" and "얼라이언스" or fac == "H" and "호드" or "정보 없음")
-        .. " (퀘스트를 받을 수 있는 진영 기준)", C_MUTED[1], C_MUTED[2], C_MUTED[3], true)
-      if d.up then GameTooltip:AddLine("아직 열리지 않은 던전입니다.", C_MUTED[1], C_MUTED[2], C_MUTED[3]) end
-      GameTooltip:AddLine(d.raid and "공격대·퀘스트 출처: QuestieDB Forever" or "던전·레벨 출처: Dungeon Codex", C_MUTED[1], C_MUTED[2], C_MUTED[3])
-      GameTooltip:Show()
-    end)
+    row:SetScript("OnEnter", DungeonTip)
     row:SetScript("OnLeave", function(self)
       if self.d and self.d.key ~= sel then Solid(self.bg, 0, 0, 0, 0) end
       GameTooltip:Hide()
     end)
     win.left[i] = row
   end
+  -- 색 점 설명
+  local legend = SetF(win:CreateFontString(nil, "OVERLAY"), 10)
+  legend:SetPoint("TOPLEFT", 12, -62 - LROWS * ROW_H - 8)
+  legend:SetWidth(LEFT_W - 20)
+  legend:SetJustifyH("LEFT")
+  Ink(legend, C_MUTED)
+  legend:SetText(Hex(S.INK.good) .. "지금 좋음|r · " .. Hex(S.INK.warn) .. "곧|r\n" .. Hex(S.INK.bad) .. "아직 이름|r · " .. Hex(S.INK.off) .. "끝남·지남|r")
 
-  -- 오른쪽 퀘스트
+  -- 오른쪽 머리 카드
   local rx = LEFT_W + 14
   win.title2 = SetF(win:CreateFontString(nil, "OVERLAY"), 14, true)
-  win.title2:SetPoint("TOPLEFT", rx, -34)
-  win.title2:SetTextColor(C_GOLD[1], C_GOLD[2], C_GOLD[3])
+  win.title2:SetPoint("TOPLEFT", rx, -48)
+  Ink(win.title2, S.INK.title)
+  win.state = NewPill(win)
+  win.state:SetPoint("LEFT", win.title2, "RIGHT", 8, 0)
   win.facA = win:CreateTexture(nil, "ARTWORK")
   win.facA:SetSize(18, 18)
   win.facA:SetTexture(ICON_A)
-  win.facA:SetPoint("LEFT", win.title2, "RIGHT", 8, 0)
   win.facH = win:CreateTexture(nil, "ARTWORK")
   win.facH:SetSize(18, 18)
   win.facH:SetTexture(ICON_H)
+  win.facH:SetPoint("TOPRIGHT", win, "TOPRIGHT", -14, -46)
   win.info = SetF(win:CreateFontString(nil, "OVERLAY"), 11)
-  win.info:SetPoint("TOPLEFT", rx, -56)
-  win.info:SetTextColor(C_TEXT[1], C_TEXT[2], C_TEXT[3])
-  win.sum = SetF(win:CreateFontString(nil, "OVERLAY"), 11)
-  win.sum:SetPoint("TOPLEFT", rx, -74)
-  win.sum:SetTextColor(C_MUTED[1], C_MUTED[2], C_MUTED[3])
-  -- (0.37.0) 수락 위치 필터 버튼 [전체][외부][내부]
+  win.info:SetPoint("TOPLEFT", rx, -70)
+  win.info:SetPoint("RIGHT", win, "RIGHT", -14, 0)
+  win.info:SetJustifyH("LEFT")
+  win.info:SetWordWrap(false)
+  Ink(win.info, S.INK.label)
+  win.ent = FlatBtn(win, 86, 20, "입구 길 안내")
+  win.ent:SetPoint("TOPLEFT", rx, -88)
+  win.ent:SetScript("OnClick", function()
+    local d = SelD()
+    if not GuideEntrance(d) then Print("이 던전은 입구 위치 정보가 없습니다.") end
+    RenderRight()
+  end)
+  win.prog = SetF(win:CreateFontString(nil, "OVERLAY"), 11)
+  win.prog:SetPoint("TOPRIGHT", win, "TOPRIGHT", -14, -92)
+  Ink(win.prog, C_MUTED)
+  local track = win:CreateTexture(nil, "BORDER")
+  track:SetPoint("TOPLEFT", rx, -114) track:SetPoint("TOPRIGHT", -12, -114) track:SetHeight(3)
+  Solid(track, 1, 1, 1, 0.08)
+  win.bar = win:CreateTexture(nil, "ARTWORK")
+  win.bar:SetPoint("TOPLEFT", rx, -114) win.bar:SetHeight(3)
+  Solid(win.bar, C_ACCENT[1], C_ACCENT[2], C_ACCENT[3], 1)
+  -- (0.37.0) 수락 위치 필터 [전체][외부][내부] → (0.43.0) 밑줄 탭
   win.filters = {}
-  for i = #FILTERS, 1, -1 do
-    local fdef = FILTERS[i]
+  for i, fdef in ipairs(FILTERS) do
     local b = CreateFrame("Button", nil, win)
-    b:SetSize(40, 18)
-    b:SetPoint("TOPRIGHT", win, "TOPRIGHT", -14 - (#FILTERS - i) * 44, -71)
-    b.key = fdef[1]
-    b.bg = b:CreateTexture(nil, "BACKGROUND")
-    b.bg:SetAllPoints()
+    b:SetSize(64, 20)
+    b:SetPoint("TOPLEFT", rx - 4 + (i - 1) * 66, -122)
+    b.key, b.label = fdef[1], fdef[2]
     b.t = SetF(b:CreateFontString(nil, "OVERLAY"), 11, true)
-    b.t:SetPoint("CENTER")
+    b.t:SetPoint("LEFT", 4, 0)
     b.t:SetText(fdef[2])
+    b.ul = b:CreateTexture(nil, "ARTWORK")
+    b.ul:SetPoint("BOTTOMLEFT", 4, 0) b.ul:SetPoint("BOTTOMRIGHT", b.t, "BOTTOMRIGHT", 0, -3) b.ul:SetHeight(1)
+    Solid(b.ul, C_ACCENT[1], C_ACCENT[2], C_ACCENT[3], 1)
     b:SetScript("OnClick", function(self)
       local db_ = db()
       if db_ then db_.dungeonFilter = self.key end
@@ -744,41 +1001,48 @@ local function Build()
     end)
     b:SetScript("OnEnter", function(self)
       GameTooltip:SetOwner(self, "ANCHOR_TOP")
-      GameTooltip:AddLine(self.key == "ext" and "던전 밖에서 받는 퀘스트만 ([던전 외부]·[외부 연계])"
-        or self.key == "int" and "던전 안에서 받는 퀘스트만 ([던전 내부]·[내부 연계])" or "모든 퀘스트", 1, 1, 1, true)
+      GameTooltip:AddLine(self.key == "ext" and "던전 밖에서 받는 퀘스트만 (밖에서 받기·밖에서 연계)"
+        or self.key == "int" and "던전 안에서 받는 퀘스트만 (안에서 받기·안에서 연계)" or "모든 퀘스트", 1, 1, 1, true)
       GameTooltip:Show()
     end)
     b:SetScript("OnLeave", function() GameTooltip:Hide() end)
     win.filters[#win.filters + 1] = b
   end
+  HLine(-144, LEFT_W + 1, 0)
+
+  -- 퀘스트 줄 (구역 제목 줄도 같은 틀을 씀)
   win.right = {}
-  local RW = W - LEFT_W - 22
-  for i = 1, RROWS do
+  local RW = W - LEFT_W - 10
+  for i = 1, POOL do
     local row = CreateFrame("Button", nil, win)
-    row:SetSize(RW, ROW_H)
-    row:SetPoint("TOPLEFT", rx - 4, -94 - (i - 1) * ROW_H)
+    row:SetSize(RW, QROW_H)
     row.hl = row:CreateTexture(nil, "BACKGROUND")
     row.hl:SetAllPoints()
     Solid(row.hl, 1, 1, 1, 0.05)
     row.hl:Hide()
-    row.num = SetF(row:CreateFontString(nil, "OVERLAY"), 12)
-    row.num:SetTextColor(C_MUTED[1], C_MUTED[2], C_MUTED[3])
-    row.exp = SetF(row:CreateFontString(nil, "OVERLAY"), 12, true)
-    row.exp:SetPoint("LEFT", row.num, "RIGHT", 6, 0)
-    row.exp:SetTextColor(C_ACCENT[1], C_ACCENT[2], C_ACCENT[3])
-    row.text = SetF(row:CreateFontString(nil, "OVERLAY"), 12)
-    row.text:SetJustifyH("LEFT")
-    row.text:SetWordWrap(false)
+    row.cap = SetF(row:CreateFontString(nil, "OVERLAY"), 11)
+    row.cap:SetPoint("BOTTOMLEFT", row, "BOTTOMLEFT", 6, 4)
+    Ink(row.cap, S.INK.label)
+    row.title = SetF(row:CreateFontString(nil, "OVERLAY"), 12)
+    row.title:SetJustifyH("LEFT")
+    row.title:SetWordWrap(false)
+    row.sub = SetF(row:CreateFontString(nil, "OVERLAY"), 11)
+    row.sub:SetJustifyH("LEFT")
+    row.sub:SetWordWrap(false)
+    Ink(row.sub, C_MUTED)
     row.strike = row:CreateTexture(nil, "OVERLAY")
     row.strike:SetHeight(1)
     Solid(row.strike, 0.75, 0.75, 0.75, 0.9)
-    row.badge = SetF(row:CreateFontString(nil, "OVERLAY"), 11, true)
-    row.badge:SetPoint("RIGHT", row, "RIGHT", -6, 0)
+    row.pill = NewPill(row)
+    row.pill:SetPoint("TOPRIGHT", row, "TOPRIGHT", -8, -3)
+    row.line = row:CreateTexture(nil, "BORDER")
+    row.line:SetPoint("BOTTOMLEFT", 4, 0) row.line:SetPoint("BOTTOMRIGHT", -4, 0) row.line:SetHeight(1)
+    Solid(row.line, 1, 1, 1, 0.04)
     row:EnableMouseWheel(true)
     row:SetScript("OnMouseWheel", function(_, dlt) ScrollRight(dlt) end)
     row:SetScript("OnClick", function(self)
       local it = self.item
-      if not it then return end
+      if not it or it.section then return end
       if it.header then
         local k = sel .. ":" .. it.id
         expanded[k] = not expanded[k]
@@ -788,57 +1052,35 @@ local function Build()
       end
     end)
     row:SetScript("OnEnter", function(self)
-      row.hl:Show()
-      local it = self.item
-      if not it then return end
-      local r, cq = Q[it.id], it.cq or codexQ[it.id]
-      GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-      GameTooltip:AddLine(QTitle(it.id), 1, 1, 1)
-      local a = it.acc or "U"
-      local ac = (ACC[a] or ACC.U)[2]
-      GameTooltip:AddLine((ACC[a] or ACC.U)[1] .. " " .. (ACC_DESC[a] or ""), ac[1], ac[2], ac[3], true)
-      if cq and cq.pz and (a == "EC" or a == "IC") then
-        GameTooltip:AddLine("선행 퀘스트 시작 지역: " .. ZoneName(cq.pz), C_TEXT[1], C_TEXT[2], C_TEXT[3], true)
-      end
-      if cq and cq.vs and VS_TEXT[cq.vs] then GameTooltip:AddLine("검증: " .. VS_TEXT[cq.vs], C_MUTED[1], C_MUTED[2], C_MUTED[3], true) end
-      if cq and cq.wu then GameTooltip:AddLine("구역 미확인: 이 던전의 모든 구역에 보여 줍니다.", C_MUTED[1], C_MUTED[2], C_MUTED[3], true) end
-      local lv = (r and r[F.LVL]) or (cq and cq.lv) or 0
-      local mn = (r and r[F.MIN]) or (cq and cq.min) or 0
-      GameTooltip:AddLine(string.format("퀘스트 레벨 %d · 요구 레벨 %d", lv, mn), C_TEXT[1], C_TEXT[2], C_TEXT[3])
-      local s = r and r[F.START]
-      if s then
-        if s[1] == "i" then GameTooltip:AddLine("시작: 아이템「" .. (s[6] or "?") .. "」", C_TEXT[1], C_TEXT[2], C_TEXT[3], true)
-        else GameTooltip:AddLine("받는 곳: " .. (s[6] or "?") .. " · " .. ZoneName(s[3]) .. " " .. Coord(s), C_TEXT[1], C_TEXT[2], C_TEXT[3], true) end
-      elseif cq then
-        if cq.g then GameTooltip:AddLine("주는 NPC: " .. cq.g .. (cq.zm and KQG.MapName and (" · " .. KQG.MapName(cq.zm)) or ""), C_TEXT[1], C_TEXT[2], C_TEXT[3], true) end
-        if cq.t then GameTooltip:AddLine("영어 제목: " .. cq.t, C_MUTED[1], C_MUTED[2], C_MUTED[3], true) end
-        GameTooltip:AddLine("좌표 정보가 없습니다.", C_MUTED[1], C_MUTED[2], C_MUTED[3])
-      end
-      if it.header then
-        GameTooltip:AddLine(string.format("연계 %d단계 (첫 단계부터)", #it.chain), C_MUTED[1], C_MUTED[2], C_MUTED[3])
-        GameTooltip:AddLine("클릭: 연계 펼치기/접기", C_ACCENT[1], C_ACCENT[2], C_ACCENT[3])
-      elseif it.state ~= "done" and s then
-        GameTooltip:AddLine("클릭: 받는 곳으로 길 안내", C_ACCENT[1], C_ACCENT[2], C_ACCENT[3])
-      end
-      GameTooltip:AddLine("퀘스트 정보 출처: " .. (r and SRC_KQG or SRC_CODEX), C_MUTED[1], C_MUTED[2], C_MUTED[3], true)
-      if cq and cq.src == "q" then GameTooltip:AddLine("던전 연결·수락 위치 출처: QuestieDB Forever", C_MUTED[1], C_MUTED[2], C_MUTED[3], true)
-      elseif cq and cq.acc then GameTooltip:AddLine("던전 연결: Dungeon Codex · 수락 위치: QuestieDB Forever", C_MUTED[1], C_MUTED[2], C_MUTED[3], true) end
-      GameTooltip:Show()
+      if self.item and not self.item.section then row.hl:Show() end
+      QuestTip(self)
     end)
     row:SetScript("OnLeave", function() row.hl:Hide() GameTooltip:Hide() end)
+    row:Hide()
     win.right[i] = row
   end
+  win.empty = SetF(win:CreateFontString(nil, "OVERLAY"), 12)
+  win.empty:SetPoint("TOPLEFT", rx, LIST_TOP - 16)
+  Ink(win.empty, C_MUTED)
   win:EnableMouseWheel(true)
   win:SetScript("OnMouseWheel", function(_, dlt)
     local x = GetCursorPosition() / (win:GetEffectiveScale() or 1)
     if x < (win:GetLeft() or 0) + LEFT_W then ScrollLeft(dlt) else ScrollRight(dlt) end
   end)
+  HLine(-(H - 40))
+  local hint = SetF(win:CreateFontString(nil, "OVERLAY"), 10)
+  hint:SetPoint("BOTTOMLEFT", 14, 24)
+  Ink(hint, C_MUTED)
+  hint:SetText("줄을 누르면 받는 곳으로 길 안내 · 연계는 눌러서 펼치기")
   win.more = SetF(win:CreateFontString(nil, "OVERLAY"), 10)
-  win.more:SetPoint("BOTTOMRIGHT", -14, 34)
-  win.more:SetTextColor(C_MUTED[1], C_MUTED[2], C_MUTED[3])
-  local src = SetF(win:CreateFontString(nil, "OVERLAY"), 10)
-  src:SetPoint("BOTTOMLEFT", 14, 10)
-  src:SetTextColor(C_MUTED[1], C_MUTED[2], C_MUTED[3])
+  win.more:SetPoint("BOTTOMRIGHT", -14, 24)
+  Ink(win.more, C_MUTED)
+  local src = SetF(win:CreateFontString(nil, "OVERLAY"), 9)
+  src:SetPoint("BOTTOMLEFT", 14, 8)
+  src:SetPoint("BOTTOMRIGHT", -14, 8)
+  src:SetJustifyH("LEFT")
+  src:SetWordWrap(false)
+  Ink(src, C_MUTED)
   src:SetText(SRC_LINE)
   win:SetScript("OnHide", function() expanded = {} end)
   win:Hide()
@@ -852,7 +1094,9 @@ local function Toggle()
     win:Show()
     local key = sel or BestDungeon()
     -- 고른 던전이 목록에서 보이게 왼쪽 목록 위치를 맞춤
-    for i, d in ipairs(DD) do if d.key == key then offL = math.max(0, i - math.floor(LROWS / 2)) end end
+    BuildOrder(UnitLevel("player") or 1)
+    offL = 0
+    for i, o in ipairs(order) do if o.d.key == key then offL = math.max(0, i - math.floor(LROWS / 2)) end end
     Select(key)
   end
 end
