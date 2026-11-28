@@ -132,7 +132,7 @@ local function InjectOne(qid, f)
   end
   -- 목표 위치 (원래 데이터에 목표 위치가 없을 때만)
   local OBJ = KQG_OBJ
-  if OBJ and f.obj and (not OBJ[qid] or OBJ[qid].found) then
+  if OBJ and f.obj and (not OBJ[qid] or OBJ[qid].found or OBJ[qid].gen) then   -- (0.40.0) 자동 보충(gen)보다 수집 자료가 먼저
     local list = { found = true }
     for _, o in ipairs(f.obj) do
       for _, p in ipairs(o.pts or {}) do
@@ -201,7 +201,7 @@ end
 local function WantObjectives(qid)
   if not InOriginal(qid) then return true end
   local OBJ = KQG_OBJ
-  return not (OBJ and OBJ[qid] and not OBJ[qid].found)
+  return not (OBJ and OBJ[qid] and not OBJ[qid].found and not OBJ[qid].gen)   -- (0.40.0) 자동 보충(gen)도 계속 수집
 end
 
 local function SnapshotCounts(qid)
