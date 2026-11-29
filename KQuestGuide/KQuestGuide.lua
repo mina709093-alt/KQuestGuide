@@ -3560,6 +3560,8 @@ SlashCmdList["KQG"] = function(msg)
     Print("회색 퀘스트라도 연계가 이어지면 안내 " .. (db.grayChain ~= false and "켜짐" or "꺼짐"))
   elseif msg == "정리" or msg == "clean" then
     if KQG.CleanupOpen then KQG.CleanupOpen() end
+  elseif msg == "정리 버튼 위치" or msg == "clean button reset" then
+    if KQG.CleanupResetLogButton then KQG.CleanupResetLogButton() end
   elseif msg == "정리 버튼" or msg == "clean button" then
     if KQG.CleanupToggleLogButton then KQG.CleanupToggleLogButton() end
   elseif msg == "minimap" then

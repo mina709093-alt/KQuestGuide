@@ -804,6 +804,74 @@ local function ApplyLogBtn()
   if not off and logBtn.anchor:IsShown() then logBtn:Show() else logBtn:Hide() end
 end
 
+-- (0.52.1) 두 버튼 옮기기: 어느 버튼을 끌어도 퀘스트 정리 버튼(부모)이 움직이고, 위치는 KQGDB.cleanBtnPos
+local function LogBtnDragStart()
+  if not logBtn then return end
+  logBtn:StartMoving()
+  logBtn.moving = true
+end
+local function LogBtnDragStop()
+  local self = logBtn
+  if not (self and self.moving) then return end
+  self.moving = nil
+  self:StopMovingOrSizing()
+  local par = self.anchor
+  local r, t = self:GetRight(), self:GetTop()
+  local pr, pt = par:GetRight(), par:GetTop()
+  local d = db()
+  if d and r and t and pr and pt then
+    local s = self:GetEffectiveScale() / par:GetEffectiveScale()
+    d.cleanBtnPos = { x = math.floor((r * s - pr) + 0.5), y = math.floor((t * s - pt) + 0.5) }
+  end
+  PlaceLogBtn()
+end
+KQG.CleanupResetLogButton = function()
+  local d = db()
+  if d then d.cleanBtnPos = nil end
+  PlaceLogBtn()
+  Print("퀘스트 목록(L) 창의 [퀘스트 정리]·[추적 해제] 버튼을 원래 자리로 옮겼습니다.")
+end
+
+-- (0.52.1) 추적 중인 퀘스트 번호들. 새 API(C_QuestLog)가 없으면 예전 API(목록 위치)로 셈
+local function WatchedIDs()
+  local out = {}
+  local QL = C_QuestLog
+  if QL and type(QL.GetNumQuestWatches) == "function" and type(QL.GetQuestIDForQuestWatchIndex) == "function" then
+    local ok, n = pcall(QL.GetNumQuestWatches)
+    if ok and type(n) == "number" and Plain(n) ~= nil then
+      for i = 1, n do
+        local ok2, id = pcall(QL.GetQuestIDForQuestWatchIndex, i)
+        if ok2 and type(id) == "number" and Plain(id) ~= nil and id > 0 then out[#out + 1] = id end
+      end
+    end
+  end
+  return out
+end
+
+-- (0.52.1) 추적 중인 퀘스트를 모두 추적 해제. 돌려줌: 해제한 개수
+local function UntrackAll()
+  local n = 0
+  local QL = C_QuestLog
+  if QL and type(QL.RemoveQuestWatch) == "function" then
+    for _, id in ipairs(WatchedIDs()) do
+      if pcall(QL.RemoveQuestWatch, id) then n = n + 1 end
+    end
+  end
+  -- 예전 API: 목록 위치로 뒤에서부터 해제
+  local num, idxOf, remove = rawget(_G, "GetNumQuestWatches"), rawget(_G, "GetQuestIndexForWatch"), rawget(_G, "RemoveQuestWatch")
+  if n == 0 and type(num) == "function" and type(idxOf) == "function" and type(remove) == "function" then
+    local ok, c = pcall(num)
+    if ok and type(c) == "number" and Plain(c) ~= nil then
+      for i = c, 1, -1 do
+        local ok2, idx = pcall(idxOf, i)
+        if ok2 and type(idx) == "number" and pcall(remove, idx) then n = n + 1 end
+      end
+    end
+  end
+  return n
+end
+KQG.UntrackAll = UntrackAll
+
 local function BuildLogBtn()
   if logBtn then return true end
   local qm = _G.QuestMapFrame
@@ -826,37 +894,68 @@ local function BuildLogBtn()
   b.label:SetText("퀘스트 정리")
   b.label:SetTextColor(C_ACCENT[1], C_ACCENT[2], C_ACCENT[3])
   b:SetMovable(true)
+  -- (0.52.1) 끌면 두 버튼이 같이 옮겨짐(Shift 없이도), 오른쪽 클릭은 원래 자리로
   b:RegisterForDrag("LeftButton")
-  b:SetScript("OnDragStart", function(self)
-    if IsShiftKeyDown and IsShiftKeyDown() then self:StartMoving() self.moving = true end
+  b:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+  b:SetScript("OnDragStart", function() LogBtnDragStart() end)
+  b:SetScript("OnDragStop", function() LogBtnDragStop() end)
+  b:SetScript("OnClick", function(_, btn)
+    if btn == "RightButton" then KQG.CleanupResetLogButton() return end
+    KQG.CleanupOpen()
   end)
-  b:SetScript("OnDragStop", function(self)
-    if not self.moving then return end
-    self.moving = nil
-    self:StopMovingOrSizing()
-    local par = self.anchor
-    local r, t = self:GetRight(), self:GetTop()
-    local pr, pt = par:GetRight(), par:GetTop()
-    local d = db()
-    if d and r and t and pr and pt then
-      local s = self:GetEffectiveScale() / par:GetEffectiveScale()
-      d.cleanBtnPos = { x = math.floor((r * s - pr) + 0.5), y = math.floor((t * s - pt) + 0.5) }
-    end
-    PlaceLogBtn()
-  end)
-  b:SetScript("OnClick", function() KQG.CleanupOpen() end)
   b:SetScript("OnEnter", function(self)
     Solid(self.bg, 0.18, 0.18, 0.20, 0.95)
     GameTooltip:SetOwner(self, "ANCHOR_BOTTOMLEFT")
     GameTooltip:AddLine("퀘스트 정리 (KQuestGuide)", 1, 1, 1)
     GameTooltip:AddLine("더 이상 쓸모없는 회색 퀘스트를 골라 포기합니다. 확인 창이 먼저 열립니다.", C_TEXT[1], C_TEXT[2], C_TEXT[3], true)
-    GameTooltip:AddLine("Shift+끌기: 버튼 옮기기   /kqg 정리 버튼: 숨기기", C_MUTED[1], C_MUTED[2], C_MUTED[3], true)
+    GameTooltip:AddLine("끌기: 두 버튼 같이 옮기기 · 오른쪽 클릭: 원래 자리 · /kqg 정리 버튼: 숨기기", C_MUTED[1], C_MUTED[2], C_MUTED[3], true)
     GameTooltip:Show()
   end)
   b:SetScript("OnLeave", function(self)
     Solid(self.bg, C_BTN[1], C_BTN[2], C_BTN[3], 0.9)
     GameTooltip:Hide()
   end)
+  -- (0.52.1) [추적 해제] 버튼: 퀘스트 정리 버튼 왼쪽에 붙어서 같이 움직이고 같이 숨음
+  local u = CreateFrame("Button", nil, b)
+  u:SetSize(70, 20)
+  u:SetPoint("RIGHT", b, "LEFT", -4, 0)
+  u.bg = u:CreateTexture(nil, "BACKGROUND")
+  u.bg:SetAllPoints()
+  Solid(u.bg, C_BTN[1], C_BTN[2], C_BTN[3], 0.9)
+  u.edge = u:CreateTexture(nil, "BORDER")
+  u.edge:SetPoint("BOTTOMLEFT") u.edge:SetPoint("BOTTOMRIGHT") u.edge:SetHeight(1)
+  Solid(u.edge, C_ACCENT[1], C_ACCENT[2], C_ACCENT[3], 0.9)
+  u.label = u:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  u.label:SetPoint("CENTER", 0, 1)
+  SetF(u.label, 11, true)
+  u.label:SetText("추적 해제")
+  u.label:SetTextColor(C_ACCENT[1], C_ACCENT[2], C_ACCENT[3])
+  u:RegisterForDrag("LeftButton")
+  u:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+  u:SetScript("OnDragStart", function() LogBtnDragStart() end)
+  u:SetScript("OnDragStop", function() LogBtnDragStop() end)
+  u:SetScript("OnClick", function(_, btn)
+    if btn == "RightButton" then KQG.CleanupResetLogButton() return end
+    local ok, n = pcall(UntrackAll)
+    if not ok then Print("추적 해제 오류: " .. tostring(n)) return end
+    if n > 0 then Print("추적 중인 퀘스트 " .. n .. "개를 모두 추적 해제했습니다.")
+    else Print("추적 중인 퀘스트가 없습니다.") end
+    GameTooltip:Hide()
+  end)
+  u:SetScript("OnEnter", function(self)
+    Solid(self.bg, 0.18, 0.18, 0.20, 0.95)
+    GameTooltip:SetOwner(self, "ANCHOR_BOTTOMLEFT")
+    GameTooltip:AddLine("전체 추적 해제 (KQuestGuide)", 1, 1, 1)
+    GameTooltip:AddLine(string.format("오른쪽 목록에 추적 중인 퀘스트 %d개를 한 번에 추적 해제합니다. 퀘스트는 포기하지 않습니다.", #WatchedIDs()),
+      C_TEXT[1], C_TEXT[2], C_TEXT[3], true)
+    GameTooltip:AddLine("끌기: 두 버튼 같이 옮기기 · 오른쪽 클릭: 원래 자리", C_MUTED[1], C_MUTED[2], C_MUTED[3], true)
+    GameTooltip:Show()
+  end)
+  u:SetScript("OnLeave", function(self)
+    Solid(self.bg, C_BTN[1], C_BTN[2], C_BTN[3], 0.9)
+    GameTooltip:Hide()
+  end)
+  b.untrack = u
   logBtn = b
   PlaceLogBtn()
   ApplyLogBtn()
