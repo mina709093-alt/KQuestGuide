@@ -169,6 +169,19 @@ local function LAEval(api, id)
   if ok and type(r) == "table" then return r end
   return nil
 end
+-- (0.48.0) 부 특성 기준(db.gearLASpec == "S"): 전리품 도우미의 부 특성 점수 차(deltaS, LootAssist 0.10.2+)를 씁니다.
+--   부 특성을 안 골랐거나 옛 LootAssist라 deltaS가 없으면 주 특성 기준 그대로.
+local function UseSecondary()
+  local d = db()
+  return d and d.gearLASpec == "S" or false
+end
+-- 전리품 도우미 평가 → 점수 차, 지금 장비 점수. 차비 판정은 개선 부족(0)으로 셈
+local function LAScore(r)
+  if UseSecondary() and type(r.deltaS) == "number" then
+    return ((LA_BID[r.verdict] or r.deltaS > 0) and r.deltaS or 0), r.curS
+  end
+  return (LA_BID[r.verdict] and (r.deltaP or r.delta or 0) or 0), (r.curP or r.cur)
+end
 
 -- 아이템 능력치 -------------------------------------------------------------------
 
@@ -583,9 +596,10 @@ local function Evaluate()
               if r then
                 -- 차비 판정은 개선 부족으로 셈. 점수는 주 특성 기준(deltaP): 부 특성으로만 입찰인 아이템
                 -- (예: 고양 주술사의 복원용 지팡이)은 주 특성 점수가 오르지 않으면 개선 부족
-                local dp = r.deltaP or r.delta
-                diff = LA_BID[r.verdict] and (dp or 0) or 0
-                es = r.curP or r.cur or es
+                -- (0.48.0) 부 특성 기준을 고르면 부 특성 점수 차(LAScore)
+                local cur
+                diff, cur = LAScore(r)
+                es = cur or es
               else
                 diff = ScoreOf(cb, weights) - es
               end
@@ -669,6 +683,9 @@ local function Col(c, t) return "|c" .. Hex(c) .. t .. "|r" end
 local function RoleLine()
   local api, spec = LAApi()
   if api then
+    if UseSecondary() and spec.secondary then
+      return "기준: |cff7db8ff전리품 도우미 부 특성 " .. tostring(spec.secondaryName or spec.secondary) .. "|r"
+    end
     return "기준: |cff7db8ff전리품 도우미 " .. tostring(spec.primaryName or spec.primary) .. "|r (" .. (spec.sim and "시뮬 가중치" or "추정 가중치") .. ")"
   end
   local role, why = CurrentRole()
@@ -716,7 +733,8 @@ local GRADE_INK = { ["매우 높음"] = INK.good, ["높음"] = INK.good, ["보�
   ["1순위"] = INK.good, ["2순위"] = INK.good, ["2순위(약함)"] = INK.warn }
 -- (0.44.0) 전리품 도우미 평가가 있으면 그 판정(1순위·2순위·2순위(약함)), 없으면 자체 등급
 local function GradeOf(e)
-  if e.la and LA_BID[e.la.verdict] then return LA_BID[e.la.verdict] end
+  -- (0.48.0) 부 특성 기준이면 판정 이름(주 특성 기준) 대신 점수 차로 등급
+  if e.la and LA_BID[e.la.verdict] and not (UseSecondary() and type(e.la.deltaS) == "number") then return LA_BID[e.la.verdict] end
   return (Grade(e.diff, e.eq))
 end
 
@@ -738,8 +756,9 @@ local function Judge(id)
   local es, eb = Equipped(loc, weights)
   local diff
   if r then
-    diff = LA_BID[r.verdict] and (r.deltaP or r.delta or 0) or 0
-    es = r.curP or r.cur or es
+    local cur
+    diff, cur = LAScore(r)
+    es = cur or es
   else
     diff = ScoreOf(cb, weights) - es
   end
@@ -843,7 +862,9 @@ local function RefreshGear()
       local now = EquippedLink(e.loc, w)
       local slotText = SlotLabel(e.loc)
       if e.la and e.la.swapLabel then slotText = e.la.swapLabel end -- (0.44.0) 두 칸 부위는 바꿀 칸
-      c.sub:SetText(slotText .. "  ·  지금: " .. (now and Plain(now) or "없음"))
+      -- (0.48.0) 아직 못 끼는 레벨이면 "N레벨부터" (미리 보기 범위: /kqg gear 미리 N)
+      local soon = (e.req and e.req > (UnitLevel("player") or 1)) and Col(INK.warn, e.req .. "레벨부터") .. "  ·  " or ""
+      c.sub:SetText(soon .. slotText .. "  ·  지금: " .. (now and Plain(now) or "없음"))
       -- (0.44.0) 판정 이유 첫 줄 (전부는 등급 알약 툴팁)
       local why = e.la and e.la.reasons and e.la.reasons[1]
       if why then c.why:SetText(Col(INK.label, why)) c.why:Show() else c.why:Hide() end
@@ -1172,7 +1193,7 @@ local function BuildGear()
   pcall(menu.SetFrameStrata, menu, "FULLSCREEN_DIALOG")
   menu:SetWidth(230)
   -- (0.44.0) 맨 위 = 전리품 도우미 기준(gearLA 지움). 다른 항목을 고르면 자체 역할 점수(gearLA = false)
-  local opts = { { "LA", "전리품 도우미 기준 (/전리품 특성)" }, { nil, "자동 (특성 기준)" } }
+  local opts = { { "LA", "전리품 도우미 기준 (/전리품 특성)" }, { "LAS", "전리품 도우미 부 특성 기준" }, { nil, "자동 (특성 기준)" } }
   for _, r in ipairs(ROLE_ORDER) do opts[#opts + 1] = { r, ROLE_NAME[r] or r } end
   menu:SetHeight(#opts * 20 + 8)
   menu:SetPoint("TOPLEFT", rb, "BOTTOMLEFT", 0, -2)
@@ -1193,9 +1214,12 @@ local function BuildGear()
     ob.fs:SetText(o[2])
     ob:SetScript("OnClick", function()
       local d = db()
-      if o[1] == "LA" then
+      if o[1] == "LA" or o[1] == "LAS" then
         d.gearLA = nil
-        if not LAApi() then Print("전리품 도우미가 없거나 주 특성을 고르지 않았습니다. /전리품 창에서 주 특성을 고르세요.") end
+        d.gearLASpec = (o[1] == "LAS") and "S" or nil
+        local api, spec = LAApi()
+        if not api then Print("전리품 도우미가 없거나 주 특성을 고르지 않았습니다. /전리품 창에서 주 특성을 고르세요.")
+        elseif o[1] == "LAS" and not spec.secondary then Print("부 특성을 고르지 않아 주 특성 기준으로 계산합니다. /전리품 창에서 부 특성을 고르세요.") end
       else
         d.gearRole = o[1]
         d.gearLA = false
@@ -1357,6 +1381,29 @@ function K.GearCommand(arg)
     if d.gearLA == false then d.gearLA = nil else d.gearLA = false end
     gearDirty = true
     Print(d.gearLA == false and "전리품 도우미 평가를 쓰지 않고 자체 역할 점수로 계산합니다." or "전리품 도우미 평가를 씁니다(설치되어 있고 주 특성을 골랐을 때).")
+  elseif arg == "부" or arg == "spec" then
+    -- (0.48.0) 전리품 도우미 주 특성 ↔ 부 특성 기준
+    local d = db()
+    d.gearLASpec = (d.gearLASpec ~= "S") and "S" or nil
+    d.gearLA = nil
+    gearDirty = true
+    Print(RoleLine())
+    RefreshGear()
+  elseif arg == "보상" or arg == "pick" then
+    -- (0.48.0) 퀘스트 보상 선택 창의 추천 표시 켜기·끄기
+    local d = db()
+    d.gearPick = (d.gearPick == false) and nil or false
+    Print(d.gearPick == false and "퀘스트 보상 선택 창의 추천 표시를 껐습니다." or "퀘스트 보상 선택 창에서 내 기준 가장 좋은 보상을 표시합니다.")
+  elseif arg:match("^미리") or arg:match("^soon") then
+    -- (0.48.0) 지금 레벨보다 몇 레벨 위 보상까지 미리 보여 줄지 (0~10, 기본 2)
+    local n = tonumber(arg:match("(%d+)"))
+    local d = db()
+    if n then
+      d.gearRange = math.max(0, math.min(10, n))
+      gearDirty = true
+      RefreshGear()
+    end
+    Print("추천 장비 미리 보기: 지금 레벨 + " .. (d.gearRange or 2) .. "레벨 보상까지 보여 줍니다. (바꾸기: /kqg gear 미리 0~10)")
   elseif arg == "off" then
     K.SetForced(nil)
     Print("안내를 해제했습니다.")
@@ -1466,3 +1513,81 @@ ev:SetScript("OnUpdate", function(_, elapsed)
   local ok2, err2 = pcall(RefreshGear)
   if not ok2 and db() and db().debug then Print("장비 창 오류: " .. tostring(err2)) end
 end)
+
+-- (0.48.0) 퀘스트 보상 선택 창: 고를 수 있는 보상(2개 이상) 중 내 기준(추천 장비와 같은 Judge) 가장 좋은 것을
+--   채팅에 한 줄 알리고, 기본 보상 버튼(QuestInfoRewardsFrameQuestInfoItemN)이 보이면 초록 테두리와 "추천"을 붙입니다.
+--   보상 창을 바꾸는 다른 애드온이 버튼을 숨기면 채팅 줄만 나옵니다. 끄기: /kqg gear 보상
+local pickMark
+local function ChoiceButton(i)
+  local b = rawget(_G, "QuestInfoRewardsFrameQuestInfoItem" .. i)
+  local rf = rawget(_G, "QuestInfoRewardsFrame")
+  if not b and type(rf) == "table" and type(rf.RewardButtons) == "table" then b = rf.RewardButtons[i] end
+  if type(b) ~= "table" or not b.IsVisible then return nil end
+  local ok, vis = pcall(b.IsVisible, b)
+  return (ok and vis) and b or nil
+end
+local function MarkButton(b)
+  if not pickMark then
+    pickMark = CreateFrame("Frame")
+    local function edge(p1, p2, w, h)
+      local t = pickMark:CreateTexture(nil, "OVERLAY")
+      t:SetPoint(p1, pickMark, p1)
+      t:SetPoint(p2, pickMark, p2)
+      if w then t:SetWidth(w) else t:SetHeight(h) end
+      S.Solid(t, INK.good, 0.9)
+    end
+    edge("TOPLEFT", "BOTTOMLEFT", 2)
+    edge("TOPRIGHT", "BOTTOMRIGHT", 2)
+    edge("TOPLEFT", "TOPRIGHT", nil, 2)
+    edge("BOTTOMLEFT", "BOTTOMRIGHT", nil, 2)
+    pickMark.fs = pickMark:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    pickMark.fs:SetPoint("TOPRIGHT", pickMark, "TOPRIGHT", -4, -3)
+    pickMark.fs:SetText(Col(INK.good, "추천"))
+  end
+  pickMark:SetParent(b)
+  pickMark:ClearAllPoints()
+  pickMark:SetAllPoints(b)
+  pcall(pickMark.SetFrameLevel, pickMark, (b:GetFrameLevel() or 1) + 2)
+  pickMark:Show()
+end
+local function ShowPick(retry)
+  if pickMark then pickMark:Hide() end
+  local d = db()
+  if not d or d.gearPick == false then return end
+  if not (GetNumQuestChoices and GetQuestItemLink) then return end
+  local okN, n = pcall(GetNumQuestChoices)
+  if not okN or type(n) ~= "number" or IsSecret(n) or n < 2 then return end
+  local best, bi, blink, loading
+  for i = 1, n do
+    local okL, link = pcall(GetQuestItemLink, "choice", i)
+    if okL and type(link) == "string" and not IsSecret(link) then
+      local id = tonumber(link:match("item:(%d+)"))
+      local e, why = nil, nil
+      if id then e, why = Judge(id) end
+      if why == "loading" then loading = true end
+      if e and (not best or e.diff > best.diff) then best, bi, blink = e, i, link end
+    end
+  end
+  -- 아이템 정보를 아직 못 받았으면 한 번만 다시
+  if loading and not retry and C_Timer and C_Timer.After then
+    C_Timer.After(0.6, function() pcall(ShowPick, true) end)
+    return
+  end
+  if not (best and best.good) then return end
+  Print("보상 추천: " .. blink .. "  " .. Col(INK.good, best.slot .. " · " .. GradeOf(best) .. string.format(" %+.1f", best.diff))
+    .. (best.needLevel and Col(INK.warn, "  " .. best.needLevel .. "레벨부터") or ""))
+  local b = ChoiceButton(bi)
+  if b then MarkButton(b) end
+end
+local pev = CreateFrame("Frame")
+pcall(pev.RegisterEvent, pev, "QUEST_COMPLETE")
+pcall(pev.RegisterEvent, pev, "QUEST_FINISHED")
+pev:SetScript("OnEvent", function(_, e)
+  if e == "QUEST_FINISHED" then
+    if pickMark then pickMark:Hide() end
+    return
+  end
+  -- 보상 버튼이 다 그려진 뒤에 봄
+  if C_Timer and C_Timer.After then C_Timer.After(0.1, function() pcall(ShowPick) end) else pcall(ShowPick) end
+end)
+K.GearPick = ShowPick

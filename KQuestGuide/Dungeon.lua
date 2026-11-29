@@ -647,9 +647,12 @@ local function SlotCompare(d, rows)
       for _, e in ipairs(Rewards(it.id)) do put("q", e, QTitle(it.id)) end
     end
   end
+  -- (0.48.0) 드롭 기대값 = 추천 드롭마다 (점수 차 × 떨어질 확률) 합 (확률 자료가 있는 것만)
+  local ev, evn = 0, 0
   for _, b in pairs(DropsByNpc(d) or {}) do
     for _, x in ipairs(b.list) do
       put("b", x.e, b.name .. (x.chance and string.format(", %.0f%%", x.chance) or ""))
+      if x.e.good and x.chance then ev = ev + x.e.diff * x.chance / 100 evn = evn + 1 end
     end
   end
   local function best(s) return math.max(s.q and s.q.e.diff or 0, s.b and s.b.e.diff or 0) end
@@ -659,7 +662,7 @@ local function SlotCompare(d, rows)
     if s.q then nq = nq + 1 end
     if s.b then nb = nb + 1 end
   end
-  return order, nq, nb
+  return order, nq, nb, ev, evn
 end
 
 local win
@@ -1056,7 +1059,8 @@ RenderRight = function()
   local nb = 0
   for _, it in ipairs(all) do if not it.child and RowBosses(d, it) then nb = nb + 1 end end
   -- (0.47.0) 칸별 장비 비교 (버튼 숫자 = 추천이 있는 칸 수)
-  win.cmpData = SlotCompare(d, all)
+  local cd, _, _, ev, evn = SlotCompare(d, all)
+  win.cmpData, win.cmpEV, win.cmpEVN = cd, ev, evn
   win.cmp.fs:SetText(#win.cmpData > 0 and ("장비 비교 " .. #win.cmpData) or "장비 비교")
   Ink(win.cmp.fs, #win.cmpData > 0 and S.INK.good or C_MUTED)
   for _, b in ipairs(win.filters or {}) do
@@ -1134,6 +1138,12 @@ local function QuestTip(self)
     if not it.drops or #it.drops == 0 then return end
     GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
     GameTooltip:AddLine((it.boss or "보스") .. " 드롭 (내 기준)", 1, 1, 1)
+    local ev = 0
+    for _, x in ipairs(it.drops) do
+      if x.e.good and x.chance then ev = ev + x.e.diff * x.chance / 100 end
+    end
+    -- (0.48.0) 이 보스를 한 번 잡을 때 평균으로 얻는 점수
+    if ev > 0 then GameTooltip:AddLine(string.format("기대값: 한 번 잡으면 평균 +%.1f점", ev), S.INK.blue[1], S.INK.blue[2], S.INK.blue[3]) end
     for _, x in ipairs(it.drops) do
       local c = x.e.good and S.INK.good or C_MUTED
       GameTooltip:AddLine(ItemLabel(x.e.id) .. " · " .. x.e.slot .. " · " .. GradeText(x.e)
@@ -1220,13 +1230,18 @@ local function CompareTip(self)
         .. (s.b.e.needLevel and (" · " .. s.b.e.needLevel .. "레벨부터") or ""), c[1], c[2], c[3], true)
     end
   end
+  -- (0.48.0) 보스 드롭 기대값: 한 번 돌 때 평균으로 얻는 점수 (확률이 있는 추천 드롭만)
+  if (win.cmpEVN or 0) > 0 then
+    GameTooltip:AddLine(string.format("보스 드롭 기대값: 한 번 돌면 평균 +%.1f점 (추천 드롭 %d개의 점수 차 × 떨어질 확률)", win.cmpEV or 0, win.cmpEVN),
+      S.INK.blue[1], S.INK.blue[2], S.INK.blue[3], true)
+  end
   if judgePending > 0 then
     GameTooltip:AddLine(string.format("아이템 정보를 읽는 중 %d개 · 잠시 뒤 저절로 다시 계산합니다.", judgePending), S.INK.warn[1], S.INK.warn[2], S.INK.warn[3], true)
   end
   if not rawget(_G, "LootAssistAPI") then
     GameTooltip:AddLine("보스 드롭 자료는 전리품 도우미(LootAssist)가 있을 때만 봅니다.", C_MUTED[1], C_MUTED[2], C_MUTED[3], true)
   end
-  GameTooltip:AddLine("점수: 추천 장비와 같은 기준 (전리품 도우미 연동 중이면 주 특성 기준)", C_MUTED[1], C_MUTED[2], C_MUTED[3], true)
+  GameTooltip:AddLine("점수: 추천 장비와 같은 기준 (전리품 도우미 연동 중이면 추천 장비 창에서 고른 특성 기준)", C_MUTED[1], C_MUTED[2], C_MUTED[3], true)
   GameTooltip:Show()
 end
 
@@ -1531,6 +1546,55 @@ local function CheckNotify()
     end
   end
 end
+
+-- (0.48.0) 던전 입구 근처 경고: 입구에서 ENT_NEAR야드 안에 들어왔는데 밖에서 받을 퀘스트(받을 수 있음·선행 필요)가
+--   남았으면 채팅에 한 번 알림 (접속마다 던전당 한 번, 지난 레벨 던전 제외, 권장 레벨이 가깝거나 지금 갈 만한 던전만, /kqg 던전 off로 같이 꺼짐)
+local ENT_NEAR = 200
+local entTold = {}
+local function CheckEntrance()
+  local d0 = db()
+  if not d0 or d0.dungeonNotice == false or not KQG.Measure then return end
+  if IsInInstance then
+    local ok, inside = pcall(IsInInstance)
+    if ok and inside then return end
+  end
+  local level = UnitLevel("player") or 1
+  -- 날개가 여러 개인 던전(입구가 같음)은 한 줄로 합침
+  local groups, gorder = {}, {}
+  for _, d in ipairs(DD) do
+    if d.ent and not entTold[d.key] then
+      local dist = KQG.Measure(d.ent[1], d.ent[2], d.ent[3])
+      if dist and dist <= ENT_NEAR then
+        entTold[d.key] = true
+        local cls = Fit(d, level)
+        local c = (cls == "good" or cls == "soon") and Readiness(d, (BuildRows(d)), level)
+        if c and c.out + c.pre > 0 then
+          local ek = d.ent[1] .. ":" .. d.ent[2] .. ":" .. d.ent[3]
+          local g = groups[ek]
+          if not g then g = { names = {}, out = 0, pre = 0 } groups[ek] = g gorder[#gorder + 1] = g end
+          g.names[#g.names + 1] = DName(d)
+          g.out, g.pre = g.out + c.out, g.pre + c.pre
+        end
+      end
+    end
+  end
+  for _, g in ipairs(gorder) do
+    local parts = {}
+    if g.out > 0 then parts[#parts + 1] = "밖에서 받을 퀘스트 " .. g.out .. "개" end
+    if g.pre > 0 then parts[#parts + 1] = "선행이 필요한 퀘스트 " .. g.pre .. "개" end
+    Print(("|cffffd200%s|r 입구 근처예요. 들어가기 전에 %s가 남았어요. /kqg 던전 으로 확인하세요.")
+      :format(table.concat(g.names, " · "), table.concat(parts, ", ")))
+  end
+end
+local entF = CreateFrame("Frame")
+local entT = 0
+entF:SetScript("OnUpdate", function(_, el)
+  entT = entT + (el or 0)
+  if entT < 5 then return end
+  entT = 0
+  if InCombatLockdown and InCombatLockdown() then return end
+  pcall(CheckEntrance)
+end)
 
 local ev = CreateFrame("Frame")
 ev:RegisterEvent("PLAYER_LEVEL_UP")
