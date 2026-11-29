@@ -1038,7 +1038,7 @@ BuildPlan = function(level, m)
   local partyOn = KQG.PartyRank and KQG.PartyHasOrder and KQG.PartyHasOrder()
   -- (0.39.0) 한 동선 계획(Planner.lua): 수락·목표·제출을 아래 4)에서 한 경로로 정합니다.
   --   그때는 여기 2~3) 순서 정하기를 빈 목록으로 지나가게 합니다. 파티 퀘스트 중이거나 /kqg 동선 예전이면 지금 방식.
-  local lineOn = KQG.LinePlan and db.routeMode ~= "classic" and not partyOn
+  local lineOn = KQG.LinePlan and db.routeMode ~= "classic"   -- (0.53.0) 파티 퀘스트 중에도 한 동선 (기준 순서는 아래 PartySlotOrder)
   local lineStops
   if lineOn then lineStops, stops = stops, {} end
   -- 마을이거나 제출 NPC 근처에 있으면 완료한 퀘스트 제출을 가장 먼저 처리한다
@@ -1117,6 +1117,7 @@ BuildPlan = function(level, m)
       dist = MapDist, mapOf = UiMapOf, xy = Guide.XY, mk = MkStep, sortQ = SortedQuests,
     })
     if okL and type(out) == "table" then
+      if partyOn and KQG.PartySlotOrder then out = KQG.PartySlotOrder(out) end
       for i, g in ipairs(out) do
         if g.kind == "accept" and (i > 1 or #plan > 0) then g.state = "MOVING_TO_NEXT_QUEST_GIVER" end
         Add(g)
@@ -3592,8 +3593,8 @@ SlashCmdList["KQG"] = function(msg)
     if KQG.ItemCommand then KQG.ItemCommand(string.sub(msg, 6)) end
   elseif string.sub(msg, 1, 3) == "npc" then
     if KQG.NpcCommand then KQG.NpcCommand(string.sub(msg, 5)) end
-  elseif msg == "party" then
-    if KQG.PartyCommand then KQG.PartyCommand() end
+  elseif msg == "party" or string.sub(msg, 1, 6) == "party " then
+    if KQG.PartyCommand then KQG.PartyCommand(string.sub(msg, 7)) end
   elseif msg == "던전" or msg == "dungeon" or string.sub(msg, 1, 7) == "dungeon" then
     if KQG.DungeonCommand then KQG.DungeonCommand(msg:match("^%S+%s+(.*)$") or "") end
   elseif msg == "추천" or msg == "recommend" then

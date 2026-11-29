@@ -344,7 +344,8 @@ function FL.OnDetail()
   if not snap.acc[id] then
     -- (0.52.2) 안내 퀘스트를 받거나 낸 직후 NPC에 남은 퀘스트 하나의 수락 창이 저절로 뜨면(예: 가즈로의 남쪽바다 해적단) 닫음.
     -- 직접 고른 창은 그대로 둠(시간이 지났거나 Shift). 다시 받으려면 Shift를 누르고 말을 걸면 됨
-    if Now() - FL.acted <= FL.AFTER and isFn(DeclineQuest) then
+    -- (0.53.0) 파티원이 공유한 수락 창은 닫지 않음 (Party.lua가 자동 수락)
+    if Now() - FL.acted <= FL.AFTER and isFn(DeclineQuest) and not (K.PartySharedDetail and K.PartySharedDetail()) then
       FL.acted = -99
       Note("계획 밖 창 닫음: " .. QName(id))
       Print("계획 밖 퀘스트 창을 닫았습니다: " .. QName(id) .. " (받으려면 Shift를 누른 채 말을 거세요)")

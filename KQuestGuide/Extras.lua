@@ -41,6 +41,7 @@ local function Yards(map, ax, ay, bx, by)
   end
   return math.sqrt(((ax - bx) * 1.5) ^ 2 + (ay - by) ^ 2) * 10
 end
+K.Yards = Yards   -- (0.53.0) Party.lua의 개인 단계 끼워 넣기에서도 씀
 
 local function HasLoc(g)
   return g and g.map and g.loc and type(g.loc[4]) == "number" and type(g.loc[5]) == "number"
