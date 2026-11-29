@@ -3265,7 +3265,7 @@ ev:SetScript("OnEvent", function(_, e)
     BuildArrow()
     BuildMinimapButton()
     UpdateBugButton()
-    Print("로드됨. /kqg 로 창을 열고 닫습니다.")
+    -- (0.46.1) 접속할 때마다 뜨던 "로드됨" 안내는 뺌(업데이트·문제가 있을 때만 알림, 2026-11-29 사용자 결정)
     frame:Show()
   end
   dirty = true
