@@ -572,6 +572,96 @@ local function ReadyText(c)
   return ready, (ready and "준비 끝" or "준비") .. (#parts > 0 and (" · " .. table.concat(parts, " · ")) or "")
 end
 
+-- (0.47.0) 장비 평가: Gear.lua의 KQG.GearJudge(추천 장비와 같은 기준: 전리품 도우미 평가 → 없으면 자체 점수)
+--   결과는 장비·레벨·특성이 바뀔 때까지 기억(judged). 읽는 중인 아이템은 기억하지 않고 judgePending에 셈
+local judged, judgePending = {}, 0
+local function JudgeItem(id)
+  local c = judged[id]
+  if c ~= nil then return c or nil end
+  if not KQG.GearJudge then return nil end
+  local ok, e, why = pcall(KQG.GearJudge, id)
+  if ok and not e and why == "loading" then judgePending = judgePending + 1 return nil end
+  judged[id] = (ok and e) or false
+  return judged[id] or nil
+end
+local function ItemLabel(id)
+  local fn = (C_Item and C_Item.GetItemNameByID) or GetItemInfo
+  local ok, n = pcall(fn, id)
+  if ok and type(n) == "string" and n ~= "" then return n end
+  return "아이템 #" .. id
+end
+local function GradeText(e) return string.format("%s %+.1f", e.grade or "?", e.diff or 0) end
+
+-- 퀘스트 보상 중 내가 낄 수 있는 장비 평가 (점수 차 큰 순). 좋은 것(good)만 추천으로 봄
+local function Rewards(id)
+  local out = {}
+  local rew = rawget(_G, "KQG_REW")
+  for _, row in ipairs(rew and rew[id] or {}) do
+    local e = JudgeItem(row[1])
+    if e then out[#out + 1] = e end
+  end
+  table.sort(out, function(a, b) return a.diff > b.diff end)
+  return out
+end
+local function BestReward(id)
+  local e = Rewards(id)[1]
+  return e and e.good and e or nil
+end
+
+-- 보스 드롭 평가: [보스 NPC 번호] = { name, list = { { e, chance }, ... } (점수 차 큰 순) }
+--   드롭 자료는 LootAssist(LootAssistAPI.DungeonBosses)에만 있으므로 없으면 nil
+local function DropsByNpc(d)
+  local api = rawget(_G, "LootAssistAPI")
+  if type(api) ~= "table" or type(api.DungeonBosses) ~= "function" then return nil end
+  local ok, info = pcall(api.DungeonBosses, d.key)
+  if not ok or type(info) ~= "table" then return nil end
+  local out = {}
+  for _, b in ipairs(info.bosses or {}) do
+    local list = {}
+    for _, item in ipairs(b.items or {}) do
+      local e = JudgeItem(item)
+      if e then list[#list + 1] = { e = e, chance = b.drops and b.drops[item] } end
+    end
+    table.sort(list, function(x, y) return x.e.diff > y.e.diff end)
+    out[b.npc] = { name = b.ko or b.name, list = list }
+  end
+  return out
+end
+local function GoodCount(list)
+  local n = 0
+  for _, x in ipairs(list or {}) do if x.e.good then n = n + 1 end end
+  return n
+end
+
+-- 칸별 비교: 이 던전 퀘스트 보상 중 가장 좋은 것 / 보스 드롭 중 가장 좋은 것 / 지금 장비 점수 (추천이 있는 칸만)
+local function SlotCompare(d, rows)
+  local slots, order = {}, {}
+  local function put(kind, e, src)
+    if not e.good then return end
+    local s = slots[e.slot]
+    if not s then s = { slot = e.slot, eq = e.eq } slots[e.slot] = s order[#order + 1] = s end
+    if not s[kind] or e.diff > s[kind].e.diff then s[kind] = { e = e, src = src } end
+  end
+  for _, it in ipairs(rows) do
+    if not it.child and it.state ~= "done" then
+      for _, e in ipairs(Rewards(it.id)) do put("q", e, QTitle(it.id)) end
+    end
+  end
+  for _, b in pairs(DropsByNpc(d) or {}) do
+    for _, x in ipairs(b.list) do
+      put("b", x.e, b.name .. (x.chance and string.format(", %.0f%%", x.chance) or ""))
+    end
+  end
+  local function best(s) return math.max(s.q and s.q.e.diff or 0, s.b and s.b.e.diff or 0) end
+  table.sort(order, function(a, b) return best(a) > best(b) end)
+  local nq, nb = 0, 0
+  for _, s in ipairs(order) do
+    if s.q then nq = nq + 1 end
+    if s.b then nb = nb + 1 end
+  end
+  return order, nq, nb
+end
+
 local win
 local S = KQG.Skin
 local list, offset, offL, sel = {}, 0, 0, nil
@@ -781,10 +871,15 @@ local function BossList(d, rows)
   local function put(list)
     for _, bl in ipairs(list) do for _, it in ipairs(bl) do out[#out + 1] = it end end
   end
+  -- (0.47.0) 보스 제목에 내 추천 드롭 수를 붙이고(툴팁에 목록), 퀘스트가 없어도 추천 드롭이 있는 보스는 보여 줌
+  local drops = DropsByNpc(d) or {}
   for i, b in ipairs(e and e.b or {}) do
-    if groups[i] then
-      out[#out + 1] = { section = "보스: " .. b[2] }
-      put(groups[i])
+    local dl = drops[b[1]] and drops[b[1]].list
+    local ng = GoodCount(dl)
+    if groups[i] or ng > 0 then
+      out[#out + 1] = { section = "보스: " .. b[2] .. (ng > 0 and (" · 추천 드롭 " .. ng) or "")
+        .. (groups[i] and "" or " (관련 퀘스트 없음)"), drops = dl, boss = b[2] }
+      if groups[i] then put(groups[i]) end
     end
   end
   if #none > 0 then
@@ -899,7 +994,10 @@ local function LayoutQuestRow(row, it, level, dkey, d)
   row.title:Show()
   -- (0.46.0) 놓치기 쉬운 퀘스트는 둘째 줄 앞에 주의 표시 (이유는 툴팁)
   local miss = d and Missable(it, d)
-  row.sub:SetText((miss and (Hex(S.INK.warn) .. "놓치기 쉬움|r · ") or "") .. SubText(it))
+  -- (0.47.0) 보상이 내 추천 장비면 둘째 줄 앞에 초록 "추천 보상" (던전 준비와 장비를 같이 챙기는 퀘스트)
+  local rb = not done and BestReward(it.id)
+  row.sub:SetText((rb and (Hex(S.INK.good) .. "추천 보상 " .. rb.slot .. "|r · ") or "")
+    .. (miss and (Hex(S.INK.warn) .. "놓치기 쉬움|r · ") or "") .. SubText(it))
   Shown(row.sub, not done)
   SetPill(row.pill, RowPill(it, level))
   Shown(row.strike, done)
@@ -918,6 +1016,7 @@ end
 RenderRight = function()
   local d = SelD()
   if not d then return end
+  judgePending = 0
   local level = UnitLevel("player") or 1
   win.sub:SetText(string.format("레벨 %d · %s", level, MyFaction() == "h" and "호드" or "얼라이언스"))
   local fac = DungeonFaction(d)
@@ -956,6 +1055,10 @@ RenderRight = function()
   end
   local nb = 0
   for _, it in ipairs(all) do if not it.child and RowBosses(d, it) then nb = nb + 1 end end
+  -- (0.47.0) 칸별 장비 비교 (버튼 숫자 = 추천이 있는 칸 수)
+  win.cmpData = SlotCompare(d, all)
+  win.cmp.fs:SetText(#win.cmpData > 0 and ("장비 비교 " .. #win.cmpData) or "장비 비교")
+  Ink(win.cmp.fs, #win.cmpData > 0 and S.INK.good or C_MUTED)
   for _, b in ipairs(win.filters or {}) do
     local n = b.key == "ext" and cnt.ext or b.key == "int" and cnt.int or b.key == "boss" and nb or total
     b.t:SetText(b.label .. " " .. n)
@@ -1025,7 +1128,22 @@ local function ScrollRight(dlt) offset = offset - dlt * 3 RenderRight() end
 
 local function QuestTip(self)
   local it = self.item
-  if not it or it.section then return end
+  if not it then return end
+  -- (0.47.0) 보스 제목 줄: 그 보스의 드롭 평가
+  if it.section then
+    if not it.drops or #it.drops == 0 then return end
+    GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+    GameTooltip:AddLine((it.boss or "보스") .. " 드롭 (내 기준)", 1, 1, 1)
+    for _, x in ipairs(it.drops) do
+      local c = x.e.good and S.INK.good or C_MUTED
+      GameTooltip:AddLine(ItemLabel(x.e.id) .. " · " .. x.e.slot .. " · " .. GradeText(x.e)
+        .. (x.chance and string.format(" · %.0f%%", x.chance) or "") .. (x.e.needLevel and (" · " .. x.e.needLevel .. "레벨부터") or ""),
+        c[1], c[2], c[3], true)
+    end
+    GameTooltip:AddLine("드롭 자료: 전리품 도우미(Dungeon Codex) · 점수: 추천 장비와 같은 기준", C_MUTED[1], C_MUTED[2], C_MUTED[3], true)
+    GameTooltip:Show()
+    return
+  end
   local r, cq = Q[it.id], it.cq or codexQ[it.id]
   GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
   GameTooltip:AddLine(QTitle(it.id), 1, 1, 1)
@@ -1049,6 +1167,12 @@ local function QuestTip(self)
   end
   local turn = TurnInText(it.id)
   if turn then GameTooltip:AddLine("제출: " .. turn, C_TEXT[1], C_TEXT[2], C_TEXT[3], true) end
+  -- (0.47.0) 보상 장비 평가 (내가 낄 수 있는 것만, 추천 장비와 같은 기준)
+  for _, e in ipairs(Rewards(it.id)) do
+    local c = e.good and S.INK.good or C_MUTED
+    GameTooltip:AddLine("보상: " .. ItemLabel(e.id) .. " · " .. e.slot .. " · " .. GradeText(e)
+      .. (e.needLevel and (" · " .. e.needLevel .. "레벨부터") or ""), c[1], c[2], c[3], true)
+  end
   if it.follow and it.after then
     GameTooltip:AddLine("앞 퀘스트(던전): " .. QTitle(it.after), C_MUTED[1], C_MUTED[2], C_MUTED[3], true)
   end
@@ -1072,6 +1196,37 @@ local function QuestTip(self)
   GameTooltip:AddLine("퀘스트 정보 출처: " .. (r and SRC_KQG or SRC_CODEX), C_MUTED[1], C_MUTED[2], C_MUTED[3], true)
   if cq and cq.src == "q" then GameTooltip:AddLine("던전 연결·수락 위치 출처: QuestieDB Forever", C_MUTED[1], C_MUTED[2], C_MUTED[3], true)
   elseif cq and cq.acc then GameTooltip:AddLine("던전 연결: Dungeon Codex · 수락 위치: QuestieDB Forever", C_MUTED[1], C_MUTED[2], C_MUTED[3], true) end
+  GameTooltip:Show()
+end
+
+-- (0.47.0) 칸별 장비 비교 툴팁 (RenderRight가 win.cmpData에 넣어 둔 SlotCompare 결과)
+local function CompareTip(self)
+  local data = win and win.cmpData or {}
+  GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+  GameTooltip:AddLine("칸별 장비 비교 (내 기준)", 1, 1, 1)
+  if #data == 0 then
+    GameTooltip:AddLine("이 던전의 퀘스트 보상·보스 드롭 중 지금 장비보다 좋은 것이 없습니다.", C_MUTED[1], C_MUTED[2], C_MUTED[3], true)
+  end
+  for _, s in ipairs(data) do
+    GameTooltip:AddLine(s.slot .. string.format("  ·  지금 %.1f점", s.eq or 0), S.INK.title[1], S.INK.title[2], S.INK.title[3])
+    local qd, bd = s.q and s.q.e.diff or -1, s.b and s.b.e.diff or -1
+    if s.q then
+      local c = qd >= bd and S.INK.good or C_TEXT
+      GameTooltip:AddLine("  퀘스트 보상: " .. ItemLabel(s.q.e.id) .. " " .. GradeText(s.q.e) .. " (" .. s.q.src .. ")", c[1], c[2], c[3], true)
+    end
+    if s.b then
+      local c = bd > qd and S.INK.good or C_TEXT
+      GameTooltip:AddLine("  보스 드롭: " .. ItemLabel(s.b.e.id) .. " " .. GradeText(s.b.e) .. " (" .. s.b.src .. ")"
+        .. (s.b.e.needLevel and (" · " .. s.b.e.needLevel .. "레벨부터") or ""), c[1], c[2], c[3], true)
+    end
+  end
+  if judgePending > 0 then
+    GameTooltip:AddLine(string.format("아이템 정보를 읽는 중 %d개 · 잠시 뒤 저절로 다시 계산합니다.", judgePending), S.INK.warn[1], S.INK.warn[2], S.INK.warn[3], true)
+  end
+  if not rawget(_G, "LootAssistAPI") then
+    GameTooltip:AddLine("보스 드롭 자료는 전리품 도우미(LootAssist)가 있을 때만 봅니다.", C_MUTED[1], C_MUTED[2], C_MUTED[3], true)
+  end
+  GameTooltip:AddLine("점수: 추천 장비와 같은 기준 (전리품 도우미 연동 중이면 주 특성 기준)", C_MUTED[1], C_MUTED[2], C_MUTED[3], true)
   GameTooltip:Show()
 end
 
@@ -1208,6 +1363,11 @@ local function Build()
     if not GuideEntrance(d) then Print("이 던전은 입구 위치 정보가 없습니다.") end
     RenderRight()
   end)
+  -- (0.47.0) 칸별 장비 비교: 마우스를 올리면 퀘스트 보상 / 보스 드롭 / 지금 장비
+  win.cmp = FlatBtn(win, 96, 20, "장비 비교")
+  win.cmp:SetPoint("LEFT", win.ent, "RIGHT", 6, 0)
+  win.cmp:SetScript("OnEnter", function(self) Solid(self.bg, 1, 1, 1, 0.12) CompareTip(self) end)
+  win.cmp:SetScript("OnLeave", function(self) Solid(self.bg, 1, 1, 1, 0.06) GameTooltip:Hide() end)
   win.prog = SetF(win:CreateFontString(nil, "OVERLAY"), 11)
   win.prog:SetPoint("TOPRIGHT", win, "TOPRIGHT", -14, -92)
   Ink(win.prog, C_MUTED)
@@ -1378,6 +1538,52 @@ ev:RegisterEvent("PLAYER_ENTERING_WORLD")
 ev:SetScript("OnEvent", function(_, e)
   C_Timer.After(e == "PLAYER_LEVEL_UP" and 3 or 15, function() pcall(CheckNotify) end)
 end)
+
+-- (0.47.0) 장비 평가 기억 비우기와 창 다시 그리기: 장비·가방·레벨·전리품 도우미 특성이 바뀌면 비우고,
+--   읽는 중이던 아이템 정보가 오면 다시 그림 (창이 열려 있을 때만, 0.5초에 한 번)
+local queued = false
+local function Rerender()
+  if queued or not (win and win:IsShown()) then return end
+  queued = true
+  C_Timer.After(0.5, function()
+    queued = false
+    if win and win:IsShown() and not (InCombatLockdown and InCombatLockdown()) then pcall(RenderRight) end
+  end)
+end
+local jev = CreateFrame("Frame")
+for _, e in ipairs({ "PLAYER_EQUIPMENT_CHANGED", "BAG_UPDATE_DELAYED", "PLAYER_LEVEL_UP", "GET_ITEM_INFO_RECEIVED", "PLAYER_LOGIN" }) do
+  pcall(jev.RegisterEvent, jev, e)
+end
+jev:SetScript("OnEvent", function(_, e)
+  if e == "PLAYER_LOGIN" then
+    local api = rawget(_G, "LootAssistAPI")
+    if type(api) == "table" and type(api.OnChange) == "function" then
+      pcall(api.OnChange, function() judged = {} Rerender() end)
+    end
+    return
+  end
+  if e == "GET_ITEM_INFO_RECEIVED" then
+    if judgePending > 0 then Rerender() end
+    return
+  end
+  judged = {}
+  Rerender()
+end)
+
+-- (0.47.0) 퀘스트 → 던전 이름 (추천 장비 카드가 "던전: …"으로 씀). DungeonData 순서로 처음 나온 던전
+local qDungeon
+KQG.DungeonOfQuest = function(id)
+  if not qDungeon then
+    qDungeon = {}
+    for _, d in ipairs(DD) do
+      for _, cq in ipairs(d.q or {}) do
+        if qDungeon[cq.id] == nil then qDungeon[cq.id] = d end
+      end
+    end
+  end
+  local d = qDungeon[id]
+  return d and DName(d) or nil
+end
 
 KQG.DungeonCommand = function(arg)
   local d = db()

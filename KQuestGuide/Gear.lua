@@ -720,6 +720,41 @@ local function GradeOf(e)
   return (Grade(e.diff, e.eq))
 end
 
+-- (0.47.0) 아이템 하나를 추천 장비와 같은 기준(전리품 도우미 평가 → 없으면 자체 점수)으로 평가. 던전 창(Dungeon.lua)이 씀.
+--   반환: { id, loc, slot, diff(주 특성 기준 점수 차), eq(지금 장비 점수), la, grade, good(diff >= 1), needLevel } 또는
+--         nil, "loading"(아이템 정보 읽는 중) | "noslot"(장비 칸 없음) | "unusable"(못 낌)
+--   레벨 제한은 거르지 않고 needLevel로 알려 줍니다(던전 드롭은 나중 레벨에 쓸 수도 있으므로).
+local function Judge(id)
+  local _, _, _, loc, _, cls, sub = InfoInstant(id)
+  if not (loc and SLOT_OF[loc]) then return nil, "noslot" end
+  local level = UnitLevel("player") or 1
+  local la = LAApi()
+  local weights = RoleWeights(CurrentRole())
+  local cb = ItemBucket(id)
+  local r = cb and la and LAEval(la, id)
+  if not cb or (r and r.loading) then return nil, "loading" end
+  if r and (not r.eligible or r.notGear) then return nil, "unusable" end
+  if not r and not Usable({ id, 0, 0, cls, sub }, level) then return nil, "unusable" end
+  local es, eb = Equipped(loc, weights)
+  local diff
+  if r then
+    diff = LA_BID[r.verdict] and (r.deltaP or r.delta or 0) or 0
+    es = r.curP or r.cur or es
+  else
+    diff = ScoreOf(cb, weights) - es
+  end
+  local need = r and r.needLevel
+  if not r then
+    local req = select(5, ItemInfo(id))
+    if type(req) == "number" and req > level then need = req end
+  end
+  local e = { id = id, loc = loc, slot = SlotLabel(loc), diff = diff, eq = es, cb = cb, eb = eb, la = r, needLevel = need }
+  e.grade = GradeOf(e)
+  e.good = diff >= 1
+  return e
+end
+K.GearJudge = Judge
+
 local function KeyOf(e) return e.id .. ":" .. e.qid end
 
 local function Selected()
@@ -845,7 +880,9 @@ local function RefreshGear()
       local tag = (e.kind == "turnin") and Col(INK.good, "제출") or Col(INK.warn, "수락")
       local extra = "Lv" .. tostring(q[F.LVL] or "?")
       if #e.chain > 1 then extra = extra .. " · 선행 " .. (#e.chain - 1) .. "단계" end
-      c.quest:SetText(tag .. "  " .. q[F.NAME] .. "  " .. Col(INK.off, extra))
+      -- (0.47.0) 던전 퀘스트면 던전 이름 (던전 준비와 장비를 같이 챙기는 퀘스트)
+      local dn = K.DungeonOfQuest and K.DungeonOfQuest(e.qid)
+      c.quest:SetText(tag .. "  " .. q[F.NAME] .. "  " .. Col(INK.off, extra) .. (dn and ("  " .. Col(INK.blue, "던전: " .. dn)) or ""))
       local t = e.target
       local where = Col(INK.label, tostring(t[6] or "?")) .. Col(INK.off, "  ·  " .. K.MapName(e.map) .. "  ·  " .. string.format("%.0f, %.0f", t[4], t[5]))
       local dist = K.Measure(e.map, t[4], t[5])
