@@ -711,7 +711,10 @@ Render = function(f, ctx)
       end
     end
     for _, qid in ipairs(ctx.deferred()) do
+      -- (0.50.0) 따로 받은 퀘스트(Flow.lua)는 "따로 받음" 꼬리표. 누르면 동선에 넣음
+      local extra = K.IsExtra and K.IsExtra(qid)
       lists.def[#lists.def + 1] = { ctx.qname(qid) .. Col(INK.off, "  Lv" .. tostring(ctx.level(qid) or "?"))
+        .. (extra and Col(INK.warn, "  따로 받음") or "")
         .. (ctx.elite(qid) and Col(INK.bad, "  정예") or ""), function() ctx.forceDeferred(qid) end }
     end
     for _, L in ipairs(ctx.locked()) do

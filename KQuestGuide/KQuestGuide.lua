@@ -973,7 +973,10 @@ BuildPlan = function(level, m)
   -- 2) 완료했지만 제출하지 않은 퀘스트 (이 지역)
   local turn, turnOrder = {}, {}
   for qid in pairs(inLog) do
-    if logComplete[qid] then
+    -- (0.50.0) 따로 받은 퀘스트(Flow.lua)는 동선에 넣지 않고 보류 목록에 둠
+    if logComplete[qid] and KQG.IsExtra and KQG.IsExtra(qid) then
+      planDeferred[#planDeferred + 1] = qid
+    elseif logComplete[qid] then
       local r = Q[qid]
       local e = r and r[F_END]
       -- 이 서버가 알려주는 실제 제출 위치를 우선 사용 (데이터의 NPC가 다를 수 있음)
@@ -1090,7 +1093,7 @@ BuildPlan = function(level, m)
         local ql = r[F_LVL] or 0
         local hard = (ql - level >= Guide.HARD_ABOVE) or logElite[qid]
         if KQG.PartyActive and KQG.PartyActive() then hard = false end
-        if hard and not (db.planForce and db.planForce[qid]) then
+        if (hard and not (db.planForce and db.planForce[qid])) or (KQG.IsExtra and KQG.IsExtra(qid)) then
           planDeferred[#planDeferred + 1] = qid
         else
           items[#items + 1] = { qid = qid, pts = pts, fit = Fit(ql, level) }
@@ -2157,13 +2160,15 @@ local function Refresh()
     local qid = planDeferred[i]
     if qid then
       row.qid = qid
-      row.text:SetText("|cffc2b59e[보류]|r " .. QName(qid) .. " (Lv" .. tostring(Q[qid][F_LVL] or "?") .. ")" .. (logElite[qid] and " |cfff2b851[정예]|r" or ""))
-      row.sub:SetText(logElite[qid] and "|cfff2b851정예 퀘스트 (파티 진행 필수)|r  누르면 지금 진행" or "레벨이 오른 뒤 권장  누르면 지금 진행")
+      local extra = KQG.IsExtra and KQG.IsExtra(qid)
+      row.text:SetText((extra and "|cffc2b59e[따로]|r " or "|cffc2b59e[보류]|r ") .. QName(qid) .. " (Lv" .. tostring(Q[qid] and Q[qid][F_LVL] or "?") .. ")" .. (logElite[qid] and " |cfff2b851[정예]|r" or ""))
+      row.sub:SetText(extra and ("따로 받은 퀘스트  누르면 동선에 넣음")
+        or (logElite[qid] and "|cfff2b851정예 퀘스트 (파티 진행 필수)|r  누르면 지금 진행" or "레벨이 오른 뒤 권장  누르면 지금 진행"))
     else
       row.qid = nil
     end
   end
-  frame.dhead:SetText("보류 퀘스트 " .. #planDeferred .. "개 (난이도 높음)")
+  frame.dhead:SetText("보류 퀘스트 " .. #planDeferred .. "개 (난이도 높음·따로 받음)")
   local nlock = (planMode ~= "external") and #locked or 0
   for i = 1, LROWS do
     local row = lrows[i]
@@ -2359,6 +2364,7 @@ end
 local function ForceDeferred(qid)
   db.planForce = db.planForce or {}
   db.planForce[qid] = true
+  if db.planExtra then db.planExtra[qid] = nil end -- (0.50.0) 따로 받은 퀘스트도 동선에 넣음
   pinned = nil
   dirty = true
   Print("보류 퀘스트를 진행 목록에 넣었습니다: " .. QName(qid) .. (logElite[qid] and " (정예 - 파티 진행 필수)" or "") .. " (되돌리기: /kqg plan resetskip)")
@@ -3578,6 +3584,8 @@ SlashCmdList["KQG"] = function(msg)
     Print("수락 지점 도착 안내 " .. (db.arriveNotice == false and "꺼짐" or "켜짐"))
   elseif msg:match("^%S+") == "아이콘" or msg:match("^%S+") == "icon" then
     if KQG.StarterCommand then KQG.StarterCommand(msg:match("^%S+%s+(.*)$") or "") end
+  elseif msg == "아이템" or msg == "items" then
+    if KQG.ItemCleanOpen then KQG.ItemCleanOpen() end
   elseif string.sub(msg, 1, 4) == "item" then
     if KQG.ItemCommand then KQG.ItemCommand(string.sub(msg, 6)) end
   elseif string.sub(msg, 1, 3) == "npc" then
@@ -3622,6 +3630,9 @@ SlashCmdList["KQG"] = function(msg)
     Print("동선: " .. (db.routeMode == "classic" and "예전 방식" or "한 동선")
       .. (ps and (" / 지점 " .. ps.nodes .. "개 / 거리 약 " .. string.format("%.0f", ps.cost) .. "야드 / " .. (HOW[ps.how] or tostring(ps.how))) or "")
       .. (Guide.computeMs and string.format(" / 계산 %.1fms", Guide.computeMs) or ""))
+    if KQG.FlowDebug then pcall(KQG.FlowDebug) end
+  elseif KQG.FlowCommand and KQG.FlowCommand(msg) then
+    -- (0.50.0) /kqg 자동수락 · 따로 · 잠금 (Flow.lua)
   else
     if frame:IsShown() then frame:Hide() else frame:Show() end
   end

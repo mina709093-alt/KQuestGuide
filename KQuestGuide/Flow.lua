@@ -1,0 +1,480 @@
+-- (0.50.0) 진행 제어: 안내 퀘스트만 수락·제출, 따로 받은 퀘스트, 진행 대상 잠금
+--
+-- 1) 안내 퀘스트만 자동 수락·제출 (기본 켬, /kqg 자동수락)
+--    NPC와 대화하면 지금 계획(앞 FL.STEPS 단계와 지정 목적지)에 있는 퀘스트만 퀘스트 번호로 골라 받고 냅니다.
+--    계획에 없는 퀘스트는 창만 열어 두고 고르지 않습니다. Shift를 누르고 있거나 전투 중이면 쉽니다.
+--    보상을 2개 이상 고르는 퀘스트, 돈이 드는 퀘스트, PvP 퀘스트는 직접 합니다.
+-- 2) 다른 애드온의 자동 수락·제출(DaylightUI 편의 기능, Questie)이 켜져 있으면 우리는 쉬고 한 번 알려 줍니다.
+--    WoW 이벤트는 취소할 수 없고 그 애드온들이 먼저 처리하므로, 그쪽 자동 수락을 미리 막을 방법은 없습니다.
+--    (다른 애드온의 설정 표를 바꾸거나 전역 함수를 덮어쓰는 것은 상수팩 규칙상 하지 않습니다.)
+-- 3) 따로 받은 퀘스트(db.planExtra[번호] = 이유): 다른 애드온이 대화 중에 자동으로 받은 계획 밖 퀘스트,
+--    잠금 중에 받은 계획 밖 퀘스트. 동선(목표·제출)에 넣지 않고 "보류" 목록에 [따로]로 보입니다.
+--    누르면(KQuestGuide.lua ForceDeferred) 다시 동선에 들어갑니다. 목록에서 빠지면 기록도 지웁니다.
+-- 4) 진행 대상 잠금(db.planLock = { 번호, ... }): 잠근 퀘스트와 그 다음 퀘스트만 "계획"으로 봅니다.
+local K = KQG
+if type(K) ~= "table" then return end
+
+local Q, F = K.Q, K.F
+
+local FL = {}
+K.Flow = FL                -- 시험·진단용
+FL.STEPS = 12              -- 계획으로 보는 앞 단계 수
+FL.TALK = 5                -- 대화창이 열린 뒤 이 시간(초) 안에 받은 퀘스트를 "대화에서 받음"으로 봄
+FL.RETRY = 3               -- 같은 퀘스트를 다시 고르기까지 기다리는 시간(초)
+FL.follow = {}             -- [다음 퀘스트] = 앞 퀘스트를 제출한 시각 (안내 퀘스트의 필수 후속)
+FL.tried = {}              -- [종류..번호] = 고른 시각 (같은 퀘스트를 계속 고르지 않게)
+FL.log = {}                -- 최근 진행 제어 기록 (진단용, 최대 5개)
+FL.told = false            -- 다른 애드온 자동 수락 안내를 이번 접속에 했는지
+
+local function db() return K.DB and K.DB() end
+local function Print(m) if K.Print then K.Print(m) end end
+local function isFn(f) return type(f) == "function" end
+local function Now() return (GetTime and GetTime()) or 0 end
+local function Secret(v)
+  local f = rawget(_G, "issecretvalue")
+  if not isFn(f) then return false end
+  local ok, s = pcall(f, v)
+  return ok and s == true
+end
+local function Shift() return isFn(IsShiftKeyDown) and IsShiftKeyDown() and true or false end
+local function Combat() return isFn(InCombatLockdown) and InCombatLockdown() and true or false end
+local function QName(id) return (K.QName and K.QName(id)) or ("퀘스트 " .. tostring(id)) end
+local function Note(s)
+  table.insert(FL.log, 1, s)
+  while #FL.log > 5 do table.remove(FL.log) end
+end
+
+-- 다른 애드온 자동 수락·제출 -----------------------------------------------------
+-- DaylightUI: 공개 API의 읽기 전용 GetSetting("QoL", …), Questie: 설정 표 읽기만. 돌려줌: 애드온 이름 또는 nil
+function FL.OtherAuto()
+  local dui = rawget(_G, "DaylightUI")
+  local api = type(dui) == "table" and dui.API
+  if type(api) == "table" and isFn(api.GetSetting) then
+    local on = true
+    if isFn(api.IsModuleEnabled) then
+      local ok, r = pcall(api.IsModuleEnabled, "QoL")
+      on = ok and r == true
+    end
+    if on then
+      local ok1, a = pcall(api.GetSetting, "QoL", "questAccept")
+      local ok2, t = pcall(api.GetSetting, "QoL", "questTurnIn")
+      if (ok1 and a == true) or (ok2 and t == true) then return "DaylightUI" end
+    end
+  end
+  local ok, name = pcall(function()
+    local qs = rawget(_G, "Questie")
+    local p = type(qs) == "table" and type(qs.db) == "table" and qs.db.profile
+    if type(p) ~= "table" then return nil end
+    if (type(p.autoAccept) == "table" and p.autoAccept.enabled == true) or p.autocomplete == true then return "Questie" end
+    return nil
+  end)
+  if ok then return name end
+  return nil
+end
+
+-- 우리 자동 수락·제출이 돌지 (기본 켬, 다른 애드온 자동이 켜져 있으면 쉼)
+function FL.AutoOn()
+  local d = db()
+  if not d or d.flowAuto == false then return false end
+  if FL.OtherAuto() then return false end
+  return true
+end
+
+-- 계획 -------------------------------------------------------------------------
+local function NextOf(id)
+  local r = Q[id]
+  local n = r and F and r[F.NEXT]
+  return type(n) == "number" and n or nil
+end
+
+-- 돌려줌: acc[번호] = true(받을 퀘스트), turn[번호] = true(낼 퀘스트)
+function FL.Planned()
+  local acc, turn = {}, {}
+  local d = db()
+  local log = (K.LogSet and K.LogSet()) or {}
+  local lock = d and type(d.planLock) == "table" and #d.planLock > 0 and d.planLock or nil
+  if lock then
+    -- 잠금: 잠근 퀘스트와 그 다음 퀘스트만
+    for _, id in ipairs(lock) do
+      if log[id] then turn[id] = true else acc[id] = true end
+      local n = NextOf(id)
+      if n then acc[n] = true end
+    end
+  else
+    local steps = (K.Steps and K.Steps()) or {}
+    for i = 1, math.min(#steps, FL.STEPS) do
+      local g = steps[i]
+      if type(g) == "table" and type(g.quests) == "table" then
+        for _, q in ipairs(g.quests) do
+          if g.kind == "accept" then acc[q] = true elseif g.kind == "turnin" then turn[q] = true end
+        end
+      end
+    end
+    local f = K.GetForced and K.GetForced()
+    if type(f) == "table" and type(f.quests) == "table" then
+      for _, q in ipairs(f.quests) do
+        if log[q] then turn[q] = true else acc[q] = true end
+      end
+    end
+  end
+  -- 안내 퀘스트를 낸 뒤 바로 이어지는 필수 후속
+  local now = Now()
+  for q, t in pairs(FL.follow) do
+    if now - t < 120 then acc[q] = true else FL.follow[q] = nil end
+  end
+  return acc, turn
+end
+
+-- 따로 받은 퀘스트 ---------------------------------------------------------------
+function FL.IsExtra(id)
+  local d = db()
+  return d and type(d.planExtra) == "table" and d.planExtra[id] ~= nil or false
+end
+K.IsExtra = FL.IsExtra
+
+local WHY = { auto = "다른 애드온이 자동으로 받음", lock = "잠금 중에 받음" }
+function FL.ExtraWhy(id)
+  local d = db()
+  local w = d and type(d.planExtra) == "table" and d.planExtra[id]
+  return w and (WHY[w] or tostring(w)) or nil
+end
+
+local function MarkExtra(id, why)
+  local d = db()
+  if not d then return end
+  d.planExtra = d.planExtra or {}
+  if d.planExtra[id] then return end
+  d.planExtra[id] = why
+  if d.planForce then d.planForce[id] = nil end
+  Note("따로 받음: " .. QName(id) .. " (" .. (WHY[why] or why) .. ")")
+  Print("|cffc2b59e[따로 받은 퀘스트]|r " .. QName(id) .. " — " .. (WHY[why] or why)
+    .. ". 동선에 넣지 않았습니다. 보류 목록에서 누르면 동선에 넣습니다 (/kqg 따로)")
+end
+
+function FL.Unmark(id)
+  local d = db()
+  if d and type(d.planExtra) == "table" then d.planExtra[id] = nil end
+end
+
+-- 대화창이 열릴 때 계획을 찍어 둠: 받은 뒤 다시 계산돼도 대화 시작 때 기준으로 판단
+local snap = { acc = {}, turn = {}, at = -99, other = nil, shift = false }
+local function Snapshot()
+  local acc, turn = FL.Planned()
+  snap.acc, snap.turn, snap.at = acc, turn, Now()
+  snap.other, snap.shift = FL.OtherAuto(), Shift()
+  return snap
+end
+FL.snap = snap
+
+local function TellOther(name)
+  local d = db()
+  if FL.told or not d or d.flowAuto == false then return end
+  FL.told = true
+  Print(name .. " 자동 수락·제출이 켜져 있어 퀘스트 길잡이의 \"안내 퀘스트만 수락\"이 쉬고 있습니다. "
+    .. name .. " 쪽 설정에서 끄면 길잡이가 안내 중인 퀘스트만 골라 받고 냅니다. "
+    .. "그동안 대화 중에 자동으로 받은 계획 밖 퀘스트는 따로 받은 퀘스트로 동선에서 뺍니다. (Shift를 누르고 말을 걸면 자동 수락이 멈춥니다)")
+end
+
+function FL.OnAccepted(id)
+  local d = db()
+  if not d or type(id) ~= "number" or Secret(id) or id <= 0 then return end
+  if snap.acc[id] then return end
+  if K.PartyActive and K.PartyActive() then return end -- 파티 퀘스트 중 공유받은 퀘스트는 그대로
+  local talk = (Now() - snap.at) <= FL.TALK
+  if type(d.planLock) == "table" and #d.planLock > 0 then
+    MarkExtra(id, "lock")
+  elseif talk and snap.other and not snap.shift then
+    MarkExtra(id, "auto")
+  end
+end
+
+function FL.OnTurnedIn(id)
+  if type(id) ~= "number" then return end
+  FL.Unmark(id)
+  if snap.turn[id] or FL.follow[id] then
+    local n = NextOf(id)
+    if n then FL.follow[n] = Now() end
+  end
+  local d = db()
+  if d and type(d.planLock) == "table" then
+    for i = #d.planLock, 1, -1 do
+      if d.planLock[i] == id then
+        table.remove(d.planLock, i)
+        local n = NextOf(id)
+        if n then d.planLock[#d.planLock + 1] = n end
+      end
+    end
+    if #d.planLock == 0 then
+      d.planLock = nil
+      Print("잠근 퀘스트를 모두 끝내서 진행 대상 잠금을 풀었습니다.")
+    end
+  end
+end
+
+-- 목록에서 빠진 퀘스트의 기록 지우기
+function FL.Prune()
+  local d = db()
+  local log = K.LogSet and K.LogSet()
+  if not d or type(d.planExtra) ~= "table" or type(log) ~= "table" or next(log) == nil then return end
+  for id in pairs(d.planExtra) do
+    if not log[id] then d.planExtra[id] = nil end
+  end
+end
+
+-- 안내 퀘스트만 수락·제출 -------------------------------------------------------
+local function CanAct(kind, id)
+  local t = FL.tried[kind .. id]
+  return not (t and Now() - t < FL.RETRY)
+end
+local function Mark(kind, id) FL.tried[kind .. id] = Now() end
+
+local function Names(set)
+  local out = {}
+  for id in pairs(set) do
+    local r = Q[id]
+    if r and type(r[F.NAME]) == "string" and r[F.NAME] ~= "" then out[r[F.NAME]] = id end
+    if C_QuestLog and isFn(C_QuestLog.GetTitleForQuestID) then
+      local ok, t = pcall(C_QuestLog.GetTitleForQuestID, id)
+      if ok and type(t) == "string" and t ~= "" and not Secret(t) then out[t] = id end
+    end
+  end
+  return out
+end
+
+local function Busy() return Shift() or Combat() end
+
+function FL.OnGossip()
+  local s = Snapshot()
+  if s.other then TellOther(s.other) return end
+  if not FL.AutoOn() or Busy() then return end
+  local C = C_GossipInfo
+  if type(C) ~= "table" then return end
+  if isFn(C.GetActiveQuests) and isFn(C.SelectActiveQuest) then
+    local ok, list = pcall(C.GetActiveQuests)
+    if ok and type(list) == "table" then
+      for _, q in ipairs(list) do
+        local id = type(q) == "table" and q.questID
+        local done = type(q) == "table" and q.isComplete
+        if type(id) == "number" and not Secret(id) and not Secret(done) and done == true and s.turn[id] and CanAct("t", id) then
+          Mark("t", id)
+          Note("제출 고름: " .. QName(id))
+          pcall(C.SelectActiveQuest, id)
+          return
+        end
+      end
+    end
+  end
+  if isFn(C.GetAvailableQuests) and isFn(C.SelectAvailableQuest) then
+    local ok, list = pcall(C.GetAvailableQuests)
+    if ok and type(list) == "table" then
+      for _, q in ipairs(list) do
+        local id = type(q) == "table" and q.questID
+        if type(id) == "number" and not Secret(id) and s.acc[id] and CanAct("a", id) then
+          Mark("a", id)
+          Note("수락 고름: " .. QName(id))
+          pcall(C.SelectAvailableQuest, id)
+          return
+        end
+      end
+    end
+  end
+end
+
+-- 예전 방식 대화창(QUEST_GREETING): 번호가 없어 제목으로 맞춤
+function FL.OnGreeting()
+  local s = Snapshot()
+  if s.other then TellOther(s.other) return end
+  if not FL.AutoOn() or Busy() then return end
+  if isFn(GetNumActiveQuests) and isFn(GetActiveTitle) and isFn(SelectActiveQuest) then
+    local names = Names(s.turn)
+    local ok, n = pcall(GetNumActiveQuests)
+    if ok and type(n) == "number" and not Secret(n) then
+      for i = 1, n do
+        local ok2, title, done = pcall(GetActiveTitle, i)
+        if ok2 and type(title) == "string" and not Secret(title) and not Secret(done) and done then
+          local id = names[title]
+          if id and CanAct("t", id) then
+            Mark("t", id)
+            Note("제출 고름: " .. QName(id))
+            pcall(SelectActiveQuest, i)
+            return
+          end
+        end
+      end
+    end
+  end
+  if isFn(GetNumAvailableQuests) and isFn(GetAvailableTitle) and isFn(SelectAvailableQuest) then
+    local names = Names(s.acc)
+    local ok, n = pcall(GetNumAvailableQuests)
+    if ok and type(n) == "number" and not Secret(n) then
+      for i = 1, n do
+        local ok2, title = pcall(GetAvailableTitle, i)
+        local id = ok2 and type(title) == "string" and not Secret(title) and names[title]
+        if id and CanAct("a", id) then
+          Mark("a", id)
+          Note("수락 고름: " .. QName(id))
+          pcall(SelectAvailableQuest, i)
+          return
+        end
+      end
+    end
+  end
+end
+
+local function DialogID()
+  if not isFn(GetQuestID) then return nil end
+  local ok, id = pcall(GetQuestID)
+  if ok and type(id) == "number" and not Secret(id) and id > 0 then return id end
+  return nil
+end
+local function CostsMoney()
+  if not isFn(GetQuestMoneyToGet) then return false end
+  local ok, m = pcall(GetQuestMoneyToGet)
+  return ok and type(m) == "number" and not Secret(m) and m > 0
+end
+
+function FL.OnDetail()
+  -- 대화창 없이 바로 수락 창이 뜨는 NPC·아이템도 있어 여기서도 찍음(이미 찍었으면 그대로)
+  if Now() - snap.at > FL.TALK then Snapshot() end
+  if snap.other or not FL.AutoOn() or Busy() then return end
+  local id = DialogID()
+  if not id or not snap.acc[id] then return end
+  if isFn(QuestFlagsPVP) then
+    local ok, pvp = pcall(QuestFlagsPVP)
+    if ok and pvp and not Secret(pvp) then return end
+  end
+  Note("수락: " .. QName(id))
+  if isFn(QuestGetAutoAccept) and isFn(AcknowledgeAutoAcceptQuest) then
+    local ok, auto = pcall(QuestGetAutoAccept)
+    if ok and auto and not Secret(auto) then pcall(AcknowledgeAutoAcceptQuest) return end
+  end
+  if isFn(AcceptQuest) then pcall(AcceptQuest) end
+end
+
+function FL.OnProgress()
+  if snap.other or not FL.AutoOn() or Busy() or CostsMoney() then return end
+  local id = DialogID()
+  if not id or not snap.turn[id] then return end
+  if isFn(IsQuestCompletable) and isFn(CompleteQuest) then
+    local ok, can = pcall(IsQuestCompletable)
+    if ok and can and not Secret(can) then
+      Note("완료: " .. QName(id))
+      pcall(CompleteQuest)
+    end
+  end
+end
+
+-- 보상 고르기: 0~1개일 때만. 0개는 정보가 늦게 올 수 있어 잠깐 뒤에 한 번 더 확인
+function FL.OnComplete(again)
+  if snap.other or not FL.AutoOn() or Busy() or CostsMoney() then return end
+  local id = DialogID()
+  if not id or not snap.turn[id] then return end
+  if not (isFn(GetNumQuestChoices) and isFn(GetQuestReward)) then return end
+  local ok, n = pcall(GetNumQuestChoices)
+  if not ok or type(n) ~= "number" or Secret(n) or n > 1 then return end
+  if n == 0 and not again and C_Timer and isFn(C_Timer.After) then
+    C_Timer.After(0.3, function() if DialogID() == id then pcall(FL.OnComplete, true) end end)
+    return
+  end
+  Note("보상 받음: " .. QName(id))
+  pcall(GetQuestReward, n)
+end
+
+-- 명령·진단 ---------------------------------------------------------------------
+function FL.State()
+  local d = db() or {}
+  local other = FL.OtherAuto()
+  local s
+  if d.flowAuto == false then s = "꺼짐"
+  elseif other then s = "쉼(" .. other .. " 자동 수락이 켜져 있음)"
+  else s = "켜짐" end
+  local n = 0
+  for _ in pairs(type(d.planExtra) == "table" and d.planExtra or {}) do n = n + 1 end
+  return s, n
+end
+
+function FL.Command(msg)
+  local d = db()
+  if not d then return false end
+  local w = msg:match("^(%S+)") or ""
+  local rest = msg:match("^%S+%s+(.+)$") or ""
+  if w == "자동수락" or msg == "auto accept" then
+    if rest == "켜기" or rest == "on" then d.flowAuto = true
+    elseif rest == "끄기" or rest == "off" then d.flowAuto = false
+    else d.flowAuto = (d.flowAuto == false) end
+    local s = FL.State()
+    Print("안내 퀘스트만 자동 수락·제출: " .. s .. " (Shift를 누르고 말을 걸면 쉼)")
+    return true
+  elseif w == "따로" or w == "extra" then
+    d.planExtra = type(d.planExtra) == "table" and d.planExtra or {}
+    if rest == "넣기" or rest == "모두" or rest == "all" then
+      local n = 0
+      for id in pairs(d.planExtra) do n = n + 1 d.planExtra[id] = nil end
+      if K.Compute then K.Compute() end
+      Print("따로 받은 퀘스트 " .. n .. "개를 모두 동선에 넣었습니다.")
+      return true
+    end
+    local ids = {}
+    for id in pairs(d.planExtra) do ids[#ids + 1] = id end
+    table.sort(ids)
+    if #ids == 0 then Print("따로 받은 퀘스트가 없습니다.") return true end
+    Print("따로 받은 퀘스트 " .. #ids .. "개 (동선에 안 넣음, 보류 목록에서 누르면 넣음 · 모두 넣기: /kqg 따로 넣기)")
+    for _, id in ipairs(ids) do Print("  " .. QName(id) .. " — " .. (FL.ExtraWhy(id) or "")) end
+    return true
+  elseif w == "잠금" or w == "lock" then
+    if type(d.planLock) == "table" and #d.planLock > 0 then
+      d.planLock = nil
+      Print("진행 대상 잠금을 풀었습니다.")
+      return true
+    end
+    local steps = (K.Steps and K.Steps()) or {}
+    local g = steps[1]
+    local ids = {}
+    if g and type(g.quests) == "table" then for _, q in ipairs(g.quests) do ids[#ids + 1] = q end end
+    if #ids == 0 then Print("지금 안내 중인 퀘스트가 없어 잠글 수 없습니다.") return true end
+    d.planLock = ids
+    local names = {}
+    for _, q in ipairs(ids) do names[#names + 1] = QName(q) end
+    Print("진행 대상을 잠갔습니다: " .. table.concat(names, ", ")
+      .. ". 끝내거나 /kqg 잠금 을 다시 칠 때까지 이 퀘스트와 다음 퀘스트만 자동으로 받고, 그 밖에 받은 퀘스트는 따로 받은 퀘스트로 뺍니다.")
+    return true
+  end
+  return false
+end
+K.FlowCommand = FL.Command
+
+function FL.Debug()
+  local d = db() or {}
+  local s, n = FL.State()
+  local lock = type(d.planLock) == "table" and #d.planLock > 0 and #d.planLock or 0
+  Print("진행 제어: 안내 퀘스트만 수락 " .. s .. " / 따로 받은 " .. n .. "개 / 잠금 " .. (lock > 0 and (lock .. "개") or "없음"))
+  for i = 1, math.min(3, #FL.log) do Print("  최근: " .. FL.log[i]) end
+end
+K.FlowDebug = FL.Debug
+
+-- 이벤트 -------------------------------------------------------------------------
+local ev = CreateFrame("Frame")
+for _, e in ipairs({ "GOSSIP_SHOW", "QUEST_GREETING", "QUEST_DETAIL", "QUEST_PROGRESS", "QUEST_COMPLETE",
+    "QUEST_ACCEPTED", "QUEST_TURNED_IN", "QUEST_REMOVED", "PLAYER_LOGIN" }) do
+  pcall(ev.RegisterEvent, ev, e)
+end
+ev:SetScript("OnEvent", function(_, e, a1, a2)
+  local ok, err = pcall(function()
+    if e == "GOSSIP_SHOW" then FL.OnGossip()
+    elseif e == "QUEST_GREETING" then FL.OnGreeting()
+    elseif e == "QUEST_DETAIL" then FL.OnDetail()
+    elseif e == "QUEST_PROGRESS" then FL.OnProgress()
+    elseif e == "QUEST_COMPLETE" then FL.OnComplete()
+    elseif e == "QUEST_ACCEPTED" then
+      -- 클라이언트마다 (index, questID) 또는 (questID)
+      local id = a1
+      if type(a2) == "number" then id = a2 end
+      FL.OnAccepted(id)
+    elseif e == "QUEST_TURNED_IN" then FL.OnTurnedIn(a1)
+    elseif e == "QUEST_REMOVED" then FL.Unmark(a1)
+    elseif e == "PLAYER_LOGIN" then
+      if C_Timer and isFn(C_Timer.After) then C_Timer.After(5, function() pcall(FL.Prune) end) end
+    end
+  end)
+  if not ok and K.ReportBug then K.ReportBug("진행제어", tostring(err), e) end
+end)

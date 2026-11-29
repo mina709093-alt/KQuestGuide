@@ -10,6 +10,14 @@
 --   * 쓰는 퀘스트 없이 보상으로만 받는 기념품: 그 보상 퀘스트 중 하나를 끝냈으면 빨강
 --   * 연결된 퀘스트 자료가 없는 아이템(자료에 0): 빨강 (회색 품질은 제외)
 --   * 자료에 없는 아이템은 예전처럼 목표 자료(Objectives)의 아이템 이름으로만 판단합니다.
+-- (0.49.0) 실제 기능 보호와 "검증 필요":
+--   * 클래식 계열은 탈것·애완동물·침낭 같은 사용 아이템도 분류가 15(기타)-0(잡동사니)입니다.
+--     그래서 "보상으로만 받는 잡동사니 = 기념품"이라는 가정이 틀렸습니다(아늑한 침낭 211527이 빨강이던 원인).
+--   * 빨강 후보가 되면 먼저 실제 기능을 봅니다(Protect): 착용 가능·제작 재료·비밀값이면 언제나 보호,
+--     사용 효과는 퀘스트 분류(12)가 아니거나 근거가 약할 때(보상 기념품·자료 없음) 보호합니다.
+--     퀘스트 분류(12)의 사용 효과 아이템은 퀘스트 도구라서, 쓰는 퀘스트를 끝냈으면 빨강으로 두고 툴팁에 알립니다.
+--   * 기능이 없어도 보상 기념품·자료 없음은 빨강이 아니라 "검증 필요"(보라)로 보여 줍니다.
+--   * 빨강 = "이 아이템을 쓰는 퀘스트를 모두 끝냈거나 받을 수 없다"는 근거가 있는 정리 후보입니다(지워도 된다는 보장은 아님).
 local KQG = KQG
 if not KQG then return end
 
@@ -42,6 +50,50 @@ end
 local function SlotItemID(bag, slot)
   if C_Container and C_Container.GetContainerItemID then return C_Container.GetContainerItemID(bag, slot) end
   if GetContainerItemID then return GetContainerItemID(bag, slot) end
+  return nil
+end
+
+-- (0.49.0) 실제 기능 보호 ------------------------------------------------------
+-- 비밀값이면 비교만 해도 오류가 날 수 있어 따로 봅니다
+local function IsSecret(v)
+  local f = rawget(_G, "issecretvalue")
+  if type(f) ~= "function" then return false end
+  local ok, s = pcall(f, v)
+  return ok and s == true
+end
+-- 사용 효과: GetItemSpell이 주문 이름이나 번호를 주면 있음. 함수가 없거나 오류면 nil(모름)
+local function HasUseSpell(id)
+  local f = (C_Item and C_Item.GetItemSpell) or rawget(_G, "GetItemSpell")
+  if type(f) ~= "function" then return nil end
+  local ok, sname, sid = pcall(f, id)
+  if not ok then return nil end
+  if IsSecret(sname) or IsSecret(sid) then return "secret" end
+  if (type(sname) == "string" and sname ~= "") or (type(sid) == "number" and sid > 0) then return true end
+  return false
+end
+-- 착용 가능: 장착 칸(INVTYPE_…)이 있거나 IsEquippableItem이 참
+local function IsEquippable(id)
+  local _, _, _, loc = InfoInstant(id)
+  if type(loc) == "string" and loc ~= "" and loc ~= "INVTYPE_NON_EQUIP" and loc ~= "INVTYPE_NON_EQUIP_IGNORE" then return true end
+  local f = (C_Item and C_Item.IsEquippableItem) or rawget(_G, "IsEquippableItem")
+  if type(f) ~= "function" then return false end
+  local ok, r = pcall(f, id)
+  return ok and r == true
+end
+-- 제작 재료: GetItemInfo 17번째 값(isCraftingReagent). 이 클라이언트가 주는지는 게임 확인 필요
+local function IsReagent(id)
+  local f = (C_Item and C_Item.GetItemInfo) or GetItemInfo
+  if not f then return false end
+  local ok, r = pcall(function() return select(17, f(id)) end)
+  return ok and r == true
+end
+-- 돌려줌: "equip" | "reagent" | "secret" | "use" | nil
+local function Protect(id)
+  if IsEquippable(id) then return "equip" end
+  if IsReagent(id) then return "reagent" end
+  local u = HasUseSpell(id)
+  if u == "secret" then return "secret" end
+  if u then return "use" end
   return nil
 end
 
@@ -200,21 +252,39 @@ end
 -- 판단할 아이템인지: 퀘스트 분류(12), 또는 자료에 있는 기타 분류(15)
 local function IsTarget(id)
   local _, _, _, _, _, classID = InfoInstant(id)
-  if classID == 12 then return true end
-  if classID == 15 and ITEMS[id] ~= nil then return true end
+  if classID == 12 then return true, 12 end
+  if classID == 15 and ITEMS[id] ~= nil then return true, 15 end
   return false
+end
+
+-- (0.49.0) 빨강 후보를 실제 기능과 근거의 세기로 다시 나눔
+--   돌려줌: verdict, names, why, prot(보호한 이유 또는 퀘스트 도구 "tool")
+--   verdict "useful" = 실제 기능이 있어 정리 대상에서 뺌, "review" = 근거가 약해 검증 필요
+local WEAK = { reward = true, nodata = true }
+local function Refine(id, cls, v, names, why)
+  if v ~= "unused" then return v, names, why end
+  local p = Protect(id)
+  if p == "equip" or p == "reagent" or p == "secret" then return "useful", names, why, p end
+  if p == "use" then
+    if cls ~= 12 or WEAK[why] then return "useful", names, why, p end
+    return v, names, why, "tool" -- 퀘스트 분류의 사용 아이템: 퀘스트 도구로 보고 빨강 유지
+  end
+  if WEAK[why] then return "review", names, why end
+  return v, names, why
 end
 
 -- 한 번 훑는 동안 같은 아이템은 다시 계산하지 않음
 local scanCache
 local function Verdict(id)
-  if not id or not IsTarget(id) then return nil end
+  if not id then return nil end
+  local target, cls = IsTarget(id)
+  if not target then return nil end
   local name = ItemName(id)
   if not name then return nil end
-  if scanCache and scanCache[id] then return unpack(scanCache[id]) end
-  local v, names, why = Judge(id, name)
-  if scanCache then scanCache[id] = { v, names, why } end
-  return v, names, why
+  if scanCache and scanCache[id] then return unpack(scanCache[id], 1, 4) end
+  local v, names, why, prot = Refine(id, cls, Judge(id, name))
+  if scanCache then scanCache[id] = { v, names, why, prot } end
+  return v, names, why, prot
 end
 local function ItemVerdict(id) return (Verdict(id)) end
 KQG.ItemVerdict = ItemVerdict
@@ -222,19 +292,26 @@ KQG.ItemJudge = Verdict
 
 -- ===== 슬롯 표시 =====
 local overlays = {}
-local function Overlay(btn)
+-- 색: 빨강 = 정리 후보, 보라 = 검증 필요 (0.49.0)
+local COLOR = { unused = { 0.85, 0.05, 0.05, 0.50 }, review = { 0.55, 0.25, 0.85, 0.45 } }
+local function Overlay(btn, kind)
   local o = rawget(btn, "KQGRed")
-  if o then return o end
-  o = btn:CreateTexture(nil, "OVERLAY", nil, 7)
-  o:SetAllPoints(btn)
-  if o.SetColorTexture then o:SetColorTexture(0.85, 0.05, 0.05, 0.50) else o:SetTexture(0.85, 0.05, 0.05, 0.50) end
-  o:Hide()
-  btn.KQGRed = o
-  overlays[#overlays + 1] = o
+  if not o then
+    o = btn:CreateTexture(nil, "OVERLAY", nil, 7)
+    o:SetAllPoints(btn)
+    o:Hide()
+    btn.KQGRed = o
+    overlays[#overlays + 1] = o
+  end
+  local c = COLOR[kind] or COLOR.unused
+  if rawget(o, "kqgKind") ~= kind then
+    if o.SetColorTexture then o:SetColorTexture(c[1], c[2], c[3], c[4]) else o:SetTexture(c[1], c[2], c[3], c[4]) end
+    o.kqgKind = kind
+  end
   return o
 end
 
-local stat = { frames = 0, combined = 0, bank = 0, dui = 0, buttons = 0, marked = 0 }
+local stat = { frames = 0, combined = 0, bank = 0, dui = 0, buttons = 0, marked = 0, review = 0 }
 
 -- (0.35.0) DaylightUI_Bags 가방·은행 창: 공개 API(DaylightUI.API 1.3 이상)의 "bagslot" 칸에 그립니다.
 --   API.Frames("bagslot")는 칸과 "가방:칸" 이름을 돌려주고(다른 캐릭터 가방 미리보기는 빠짐),
@@ -268,15 +345,18 @@ local function Apply(btn, bag, slot)
   local v
   if on then v = ItemVerdict(SlotItemID(bag, slot)) end
   if v == "unused" then
-    Overlay(btn):Show()
+    Overlay(btn, "unused"):Show()
     stat.marked = stat.marked + 1
+  elseif v == "review" then
+    Overlay(btn, "review"):Show()
+    stat.review = stat.review + 1
   elseif rawget(btn, "KQGRed") then
     rawget(btn, "KQGRed"):Hide()
   end
 end
 
 local function ScanFrames()
-  stat = { frames = 0, combined = 0, bank = 0, dui = 0, buttons = 0, marked = 0 }
+  stat = { frames = 0, combined = 0, bank = 0, dui = 0, buttons = 0, marked = 0, review = 0 }
   scanCache = {}
   -- DaylightUI_Bags 칸 (보이는 칸만)
   local api = DUIApi()
@@ -384,16 +464,30 @@ local WHY = {
 }
 
 -- 툴팁 줄 (시험에서도 씀): { { 글, 회색이면 true }, ... }
+local PROT = {
+  equip = "착용할 수 있는 아이템",
+  reagent = "제작 재료",
+  use = "사용 효과가 있는 아이템",
+  secret = "게임이 정보를 가려서 확인할 수 없는 아이템",
+}
+local function WhyLine(why, names)
+  if why == "nodata" then return { "|cffaaaaaa연결된 퀘스트 자료가 없습니다 (Questie)|r" } end
+  if names and #names > 0 then return { "|cffaaaaaa" .. (WHY[why] or "") .. Join(names, 3) .. "|r" } end
+  return nil
+end
 local function TipLines(id)
-  local v, names, why = Verdict(id)
+  local v, names, why, prot = Verdict(id)
   if v == "unused" then
-    local out = { { "|cffff5050[퀘스트 길잡이] 지금 쓰이는 퀘스트가 없습니다|r" } }
-    if why == "nodata" then
-      out[2] = { "|cffaaaaaa연결된 퀘스트 자료가 없습니다 (Questie)|r" }
-    elseif names and #names > 0 then
-      out[2] = { "|cffaaaaaa" .. (WHY[why] or "") .. Join(names, 3) .. "|r" }
-    end
+    local out = { { "|cffff5050[퀘스트 길잡이] 정리 후보: 지금 쓰이는 퀘스트가 없습니다|r" } }
+    out[#out + 1] = WhyLine(why, names)
+    if prot == "tool" then out[#out + 1] = { "|cffaaaaaa사용 효과가 있지만 퀘스트 전용 도구로 보입니다. 지우기 전에 확인하세요|r" } end
     return out
+  elseif v == "review" then
+    local out = { { "|cffb080ff[퀘스트 길잡이] 검증 필요: 퀘스트 용도는 끝난 것 같지만 근거가 약합니다|r" } }
+    out[#out + 1] = WhyLine(why, names)
+    return out
+  elseif v == "useful" then
+    return { { "|cffaaaaaa[퀘스트 길잡이] " .. (PROT[prot] or "기능이 있는 아이템") .. "이라 정리 대상에서 뺐습니다|r" } }
   elseif v == "later" then
     return { { "|cffaaaaaa[퀘스트 길잡이] 아직 안 한 퀘스트에 쓰임: " .. Join(names, 3) .. "|r" } }
   elseif v == "gray" then
@@ -437,9 +531,11 @@ if not hooked and TooltipDataProcessor and TooltipDataProcessor.AddTooltipPostCa
 end
 
 -- ===== 명령 =====
-local VNAME = { unused = "빨강", inuse = "쓰는 중", later = "나중에 씀", gray = "회색 퀘스트" }
+local VNAME = { unused = "빨강", inuse = "쓰는 중", later = "나중에 씀", gray = "회색 퀘스트",
+  review = "보라(검증 필요)", useful = "기능 있음(보호)" }
 KQG.ItemCommand = function(arg)
   arg = arg or ""
+  if KQG.ItemCleanCommand and KQG.ItemCleanCommand(arg) then return end
   local d = db()
   if arg == "debug" then
     ScanFrames()
@@ -448,7 +544,7 @@ KQG.ItemCommand = function(arg)
     Print("퀘스트 아이템 표시 " .. (d.itemMark == false and "꺼짐" or "켜짐")
       .. " / 가방창 " .. stat.frames .. " 통합가방 " .. stat.combined .. " 은행칸 " .. stat.bank
       .. " DaylightUI칸 " .. stat.dui .. (DUIApi() and "" or "(DaylightUI 없음)")
-      .. " / 슬롯 " .. stat.buttons .. " 빨간표시 " .. stat.marked
+      .. " / 슬롯 " .. stat.buttons .. " 빨간표시 " .. stat.marked .. " 보라표시 " .. stat.review
       .. " / 이름색인 " .. (function() local n = 0 for _ in pairs(nameIndex or (BuildIndex() or nameIndex)) do n = n + 1 end return n end)()
       .. " / 아이템 자료 " .. nData)
     local shown = 0
@@ -457,12 +553,13 @@ KQG.ItemCommand = function(arg)
       for slot = 1, size do
         local id = SlotItemID(bag, slot)
         if id and IsTarget(id) then
-          local v, names, why = Verdict(id)
+          local v, names, why, prot = Verdict(id)
           shown = shown + 1
           if shown <= 15 then
             Print("  [" .. bag .. ":" .. slot .. "] " .. tostring(ItemName(id)) .. " (" .. id .. ") → "
               .. tostring(v and VNAME[v] or "판단 안 함")
               .. (why and (" · " .. why) or "")
+              .. (prot and (" · " .. prot) or "")
               .. (names and #names > 0 and (" (" .. Join(names, 2) .. ")") or ""))
           end
         end

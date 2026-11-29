@@ -183,7 +183,7 @@ end
 -- 한 퀘스트 판정. 돌려주는 값: nil(회색 아님, 목록에 안 나옴) 또는
 -- { remove = 목록에 올림, reason = 이유, src = 판정 데이터 출처, lvSrc = 레벨 출처,
 --   questie = Questie를 썼는지, dungeon = "던전"/"던전 연계"(처음엔 체크 안 함), dsrc = 던전 판정 출처 }
-local function Judge(e, level)
+local function BaseJudge(e, level)
   local r = Q[e.id]
   local lv, lvSrc = e.level, SRC_LOG
   local mod, why = QuestieDBModule()
@@ -255,17 +255,157 @@ local function Judge(e, level)
   return res
 end
 
+-- (0.51.0) 4분류 ---------------------------------------------------------------
+-- cat: "rec" 정리 추천(처음부터 체크) | "cond" 조건부 정리(던전 등, 체크 안 함) | "keep" 유지 권장 | "ban" 정리 금지
+-- 보호(무조건 남김): 지금 안내 중, 직업 전용, 전문기술, 추천 퀘스트(가방·침낭 등), 가방 보상, 판정할 데이터 없음
+-- 유지 권장: 완료됨, 연계 뒤 내 레벨 퀘스트, 지금 장비보다 좋은 보상(장비 추천과 같은 판정), 보상 판정 중
+local CAT_NAME = { rec = "정리 추천", cond = "조건부 정리", keep = "유지 권장", ban = "정리 금지" }
+
+-- 지금 안내 중인 퀘스트: 계획 앞 12단계의 모든 퀘스트 + 진행 제어(Flow.lua)의 계획·잠금
+local function TargetSet()
+  local t = {}
+  local steps = KQG.Steps and KQG.Steps() or {}
+  for i = 1, math.min(#steps, 12) do
+    local g = steps[i]
+    if type(g) == "table" and type(g.quests) == "table" then
+      for _, q in ipairs(g.quests) do t[q] = true end
+    end
+  end
+  local FL = KQG.Flow
+  if FL and FL.Planned then
+    local ok, acc, turn = pcall(FL.Planned)
+    if ok then
+      for q in pairs(acc or {}) do t[q] = true end
+      for q in pairs(turn or {}) do t[q] = true end
+    end
+  end
+  local d = db()
+  if d and type(d.planLock) == "table" then for _, q in ipairs(d.planLock) do t[q] = true end end
+  return t
+end
+
+-- 추천 퀘스트 관리(RecommendData.lua)에 있는 퀘스트: 가방·침낭·탈것·열쇠 같은 오래 쓰는 보상
+local recSet
+local function RecommendSet()
+  if recSet then return recSet end
+  recSet = {}
+  local D = KQG.RecommendData
+  for _, e in ipairs(D and D.list or {}) do
+    for _, s in ipairs(e.steps or {}) do
+      if type(s) == "table" then
+        for _, q in ipairs(s) do recSet[q] = e.key or true end
+      else
+        recSet[s] = e.key or true
+      end
+    end
+  end
+  return recSet
+end
+
+local function ItemClass(id)
+  local f = (C_Item and C_Item.GetItemInfoInstant) or rawget(_G, "GetItemInfoInstant")
+  if type(f) ~= "function" then return nil end
+  local ok, _, _, _, _, _, cls = pcall(f, id)
+  if ok then return Plain(cls) end
+  return nil
+end
+local function ItemName(id)
+  local f = (C_Item and C_Item.GetItemInfo) or rawget(_G, "GetItemInfo")
+  if type(f) ~= "function" then return nil end
+  local ok, n = pcall(f, id)
+  if ok and type(Plain(n)) == "string" then return n end
+  return nil
+end
+
+-- 보상 보기: 돌려줌 { names = { "이름", ... }, bag = 이름, good = { 이름, 칸, 점수 차 }, loading = 참 }
+local function RewardInfo(id)
+  local out = { names = {} }
+  local REW = rawget(_G, "KQG_REW")
+  local rows = type(REW) == "table" and REW[id]
+  if type(rows) ~= "table" then return out end
+  for _, r in ipairs(rows) do
+    local item = type(r) == "table" and r[1]
+    if type(item) == "number" then
+      local nm = ItemName(item) or ("아이템 " .. item)
+      out.names[#out.names + 1] = nm
+      local cls = r[4] or ItemClass(item)
+      if cls == 1 then out.bag = out.bag or nm end
+      if KQG.GearJudge and not out.good then
+        local ok, j, why = pcall(KQG.GearJudge, item)
+        if ok and type(j) == "table" and j.good then
+          out.good = { nm, j.slot, j.diff }
+        elseif ok and why == "loading" then
+          out.loading = true
+        end
+      end
+    end
+  end
+  return out
+end
+
+local function HasFollow(id)
+  local r = Q[id]
+  if r and (r[F.NEXT] or r[F.BCFOR]) then return true end
+  return false
+end
+
+-- 기본 판정(BaseJudge) 결과에 분류와 보호를 붙임
+local function Classify(res, e, level)
+  if not res then return nil end
+  local id = e.id
+  res.myLevel = level
+  res.grayRange = KQG.GrayRange and KQG.GrayRange() or 7
+  res.follow = HasFollow(id)
+  local rw = RewardInfo(id)
+  res.rewards = rw.names
+  local base = res.reason
+  local function set(cat, reason)
+    res.cat = cat
+    if reason then
+      if res.remove and base then res.base = base end
+      res.reason = reason
+    end
+    res.remove = (cat == "rec" or cat == "cond")
+    return res
+  end
+  -- 정리 금지
+  if TargetSet()[id] then return set("ban", "지금 안내 중인 퀘스트") end
+  if base == "직업 전용 퀘스트" then return set("ban") end
+  if not res.remove and type(base) == "string" and string.find(base, "판정할 데이터 없음", 1, true) then return set("ban") end
+  local mod = QuestieDBModule()
+  if mod then
+    local sk = QField(mod, id, "requiredSkill")
+    if sk ~= nil and sk ~= 0 and sk ~= false then return set("ban", "전문기술 퀘스트 (Questie)") end
+  end
+  if RecommendSet()[id] then return set("ban", "추천 퀘스트(오래 쓰는 보상, /kqg 추천)") end
+  if rw.bag then return set("ban", "가방 보상: " .. rw.bag) end
+  -- 유지 권장
+  if not res.remove then return set("keep") end
+  if rw.good then
+    return set("keep", string.format("좋은 장비 보상: %s (%s %+.1f)", tostring(rw.good[1]), tostring(rw.good[2]), tonumber(rw.good[3]) or 0))
+  end
+  if rw.loading then return set("keep", "보상 장비를 판정하는 중 (잠시 뒤 다시 열어 보세요)") end
+  -- 조건부·추천
+  if res.dungeon then return set("cond") end
+  return set("rec")
+end
+
+local function Judge(e, level)
+  return Classify(BaseJudge(e, level), e, level)
+end
+
 local function Collect()
   local level = UnitLevel("player") or 1
   local remove, kept = {}, {}
-  for _, e in ipairs(ReadLogEntries()) do
+  local entries = ReadLogEntries()
+  for _, e in ipairs(entries) do
     local ok, res = pcall(Judge, e, level)
     if ok and res then
       res.id, res.title = e.id, e.title or (KQG.QName and KQG.QName(e.id)) or ("퀘스트 " .. e.id)
       if res.remove then remove[#remove + 1] = res else kept[#kept + 1] = res end
     end
   end
-  return remove, kept
+  return remove, kept, #entries
 end
 
 -- 포기 ------------------------------------------------------------------------
@@ -367,8 +507,22 @@ local function CountChecked()
   return n
 end
 
+-- (0.51.0) 줄 툴팁의 분류·레벨·보상·후속 (시험에서도 씀): { 글, ... }
+local function InfoLines(it)
+  local out = {}
+  out[#out + 1] = "분류: " .. (CAT_NAME[it.cat] or "?")
+  out[#out + 1] = string.format("퀘스트 레벨 %s · 내 레벨 %s (내 레벨보다 %s레벨 넘게 낮으면 회색)",
+    tostring(it.lv), tostring(it.myLevel or "?"), tostring(it.grayRange or "?"))
+  if it.base and it.base ~= it.reason then out[#out + 1] = "기본 판정: " .. it.base end
+  local rw = it.rewards or {}
+  out[#out + 1] = "보상: " .. (#rw > 0 and table.concat(rw, ", ") or "장비 보상 자료 없음")
+  out[#out + 1] = "후속 퀘스트: " .. (it.follow and "있음" or "없음")
+  return out
+end
+
 local function SourceLines(it)
   GameTooltip:AddLine("판정 이유: " .. it.reason, C_TEXT[1], C_TEXT[2], C_TEXT[3], true)
+  for _, l in ipairs(InfoLines(it)) do GameTooltip:AddLine(l, C_MUTED[1], C_MUTED[2], C_MUTED[3], true) end
   GameTooltip:AddLine("퀘스트 레벨 " .. tostring(it.lv) .. " (출처: " .. it.lvSrc .. ")", C_MUTED[1], C_MUTED[2], C_MUTED[3], true)
   GameTooltip:AddLine("판정 데이터 출처: " .. (it.src or "없음"), C_MUTED[1], C_MUTED[2], C_MUTED[3], true)
   if it.dungeon then
@@ -387,6 +541,7 @@ local function Redraw()
     if it then
       row.item = it
       local tag = ""
+      if it.cat == "cond" and not it.dungeon then tag = tag .. " " .. Hex(C_DUNGEON) .. "(조건부)|r" end
       if it.dungeon then tag = tag .. " " .. Hex(C_DUNGEON) .. "(" .. it.dungeon .. ")|r" end
       if it.questie then tag = tag .. " " .. Hex(C_ACCENT) .. "(Questie)|r" end
       row.name:SetText(it.title .. tag)
@@ -409,7 +564,14 @@ local function Redraw()
     cf.empty:Hide()
   end
   cf.more:SetText(#list > ROWS and string.format("%d~%d / %d (마우스 휠로 넘김)", offset + 1, math.min(#list, offset + ROWS), #list) or "")
-  cf.keptBtn.label:SetText(string.format("남긴 회색 퀘스트 %d개 (마우스를 올리면 이유)", #keptList))
+  local nc = { rec = 0, cond = 0, keep = 0, ban = 0 }
+  for _, it in ipairs(list) do nc[it.cat or "rec"] = (nc[it.cat or "rec"] or 0) + 1 end
+  for _, it in ipairs(keptList) do nc[it.cat or "keep"] = (nc[it.cat or "keep"] or 0) + 1 end
+  cf.keptBtn.label:SetText(string.format("남긴 회색 퀘스트 %d개: 유지 %d · 금지 %d (마우스를 올리면 이유)", #keptList, nc.keep, nc.ban))
+  if cf.count then
+    cf.count:SetText(string.format("받은 퀘스트 %d개 · 회색 %d · 정리 추천 %d · 조건부 %d · 유지 %d · 금지 %d",
+      cf.total or 0, #list + #keptList, nc.rec, nc.cond, nc.keep, nc.ban))
+  end
   cf.go.label:SetText(string.format("선택한 퀘스트 포기 (%d)", n))
   if n > 0 and not busy then cf.go:Enable() cf.go:SetAlpha(1) else cf.go:Disable() cf.go:SetAlpha(0.45) end
 end
@@ -459,6 +621,13 @@ local function BuildFrame()
   desc:SetJustifyH("LEFT")
   desc:SetTextColor(C_MUTED[1], C_MUTED[2], C_MUTED[3])
   f.desc = desc
+  -- (0.51.0) 분류별 개수
+  f.count = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  SetF(f.count, 11)
+  f.count:SetPoint("TOPLEFT", 14, -96)
+  f.count:SetWidth(W - 28)
+  f.count:SetJustifyH("LEFT")
+  f.count:SetTextColor(C_ACCENT[1], C_ACCENT[2], C_ACCENT[3])
 
   f.rows = {}
   for i = 1, ROWS do
@@ -541,7 +710,8 @@ local function BuildFrame()
         break
       end
       local tag = it.questie and " (Questie)" or ""
-      GameTooltip:AddDoubleLine(it.title .. tag, it.reason, C_TEXT[1], C_TEXT[2], C_TEXT[3], C_MUTED[1], C_MUTED[2], C_MUTED[3])
+      local pre = it.cat == "ban" and "[금지] " or "[유지] "
+      GameTooltip:AddDoubleLine(pre .. it.title .. tag, it.reason, C_TEXT[1], C_TEXT[2], C_TEXT[3], C_MUTED[1], C_MUTED[2], C_MUTED[3])
     end
     GameTooltip:AddLine(" ")
     GameTooltip:AddLine("(Questie) 표시: " .. SRC_QUESTIE .. "로 판정", C_MUTED[1], C_MUTED[2], C_MUTED[3], true)
@@ -591,15 +761,15 @@ local function Open()
   end
   if busy then Print("퀘스트 정리가 진행 중입니다.") return end
   if not cf then cf = BuildFrame() end
-  list, keptList = Collect()
+  list, keptList, cf.total = Collect()
   table.sort(list, function(a, b) if a.lv ~= b.lv then return a.lv < b.lv end return a.id < b.id end)
   table.sort(keptList, function(a, b) if a.lv ~= b.lv then return a.lv < b.lv end return a.id < b.id end)
   checked, offset = {}, 0
-  for _, it in ipairs(list) do checked[it.id] = not it.dungeon end -- 던전 퀘스트는 처음엔 체크 안 함
+  for _, it in ipairs(list) do checked[it.id] = (it.cat == "rec") end -- (0.51.0) 정리 추천만 처음부터 체크 (조건부·던전은 직접)
   local gr = KQG.GrayRange and KQG.GrayRange() or 7
-  cf.desc:SetText(string.format("회색 퀘스트(내 레벨보다 %d레벨 넘게 낮음) 중 연계·직업 퀘스트가 아니고 완료되지 않은 것입니다. "
-    .. "%s(던전)|r 표시는 던전 퀘스트라 체크하지 않았습니다. 다시 갈지 보고 고르세요. "
-    .. "줄에 마우스를 올리면 판정 이유와 출처가 나옵니다. %s(Questie)|r 표시는 Questie 데이터로 판정한 퀘스트입니다.", gr, Hex(C_DUNGEON), Hex(C_ACCENT)))
+  cf.desc:SetText(string.format("회색 퀘스트(내 레벨보다 %d레벨 넘게 낮음)입니다. 정리 추천만 체크했고, %s(조건부)·(던전)|r은 직접 고르세요. "
+    .. "안내 중·직업·전문기술·추천 퀘스트·가방 보상은 정리 금지, 좋은 장비 보상·연계는 유지입니다. "
+    .. "줄에 마우스를 올리면 이유·보상·출처가 나옵니다. %s(Questie)|r = Questie 데이터로 판정.", gr, Hex(C_DUNGEON), Hex(C_ACCENT)))
   Redraw()
   cf:Show()
 end
