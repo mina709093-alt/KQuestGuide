@@ -25,6 +25,8 @@ FL.follow = {}             -- [다음 퀘스트] = 앞 퀘스트를 제출한 �
 FL.tried = {}              -- [종류..번호] = 고른 시각 (같은 퀘스트를 계속 고르지 않게)
 FL.log = {}                -- 최근 진행 제어 기록 (진단용, 최대 5개)
 FL.told = false            -- 다른 애드온 자동 수락 안내를 이번 접속에 했는지
+FL.AFTER = 3                -- (0.52.2) 길잡이가 받거나 낸 뒤 이 시간(초) 안에 저절로 뜬 계획 밖 수락 창은 거절
+FL.acted = -99             -- 길잡이가 마지막으로 수락·완료·보상을 누른 시각
 
 local function db() return K.DB and K.DB() end
 local function Print(m) if K.Print then K.Print(m) end end
@@ -338,11 +340,23 @@ function FL.OnDetail()
   if Now() - snap.at > FL.TALK then Snapshot() end
   if snap.other or not FL.AutoOn() or Busy() then return end
   local id = DialogID()
-  if not id or not snap.acc[id] then return end
+  if not id then return end
+  if not snap.acc[id] then
+    -- (0.52.2) 안내 퀘스트를 받거나 낸 직후 NPC에 남은 퀘스트 하나의 수락 창이 저절로 뜨면(예: 가즈로의 남쪽바다 해적단) 닫음.
+    -- 직접 고른 창은 그대로 둠(시간이 지났거나 Shift). 다시 받으려면 Shift를 누르고 말을 걸면 됨
+    if Now() - FL.acted <= FL.AFTER and isFn(DeclineQuest) then
+      FL.acted = -99
+      Note("계획 밖 창 닫음: " .. QName(id))
+      Print("계획 밖 퀘스트 창을 닫았습니다: " .. QName(id) .. " (받으려면 Shift를 누른 채 말을 거세요)")
+      pcall(DeclineQuest)
+    end
+    return
+  end
   if isFn(QuestFlagsPVP) then
     local ok, pvp = pcall(QuestFlagsPVP)
     if ok and pvp and not Secret(pvp) then return end
   end
+  FL.acted = Now()
   Note("수락: " .. QName(id))
   if isFn(QuestGetAutoAccept) and isFn(AcknowledgeAutoAcceptQuest) then
     local ok, auto = pcall(QuestGetAutoAccept)
@@ -358,6 +372,7 @@ function FL.OnProgress()
   if isFn(IsQuestCompletable) and isFn(CompleteQuest) then
     local ok, can = pcall(IsQuestCompletable)
     if ok and can and not Secret(can) then
+      FL.acted = Now()
       Note("완료: " .. QName(id))
       pcall(CompleteQuest)
     end
@@ -376,6 +391,7 @@ function FL.OnComplete(again)
     C_Timer.After(0.3, function() if DialogID() == id then pcall(FL.OnComplete, true) end end)
     return
   end
+  FL.acted = Now()
   Note("보상 받음: " .. QName(id))
   pcall(GetQuestReward, n)
 end
