@@ -12,7 +12,7 @@ KQG.DungeonData = {
     { id=96393, lv=16, min=9, side="a", pre={96391}, t="Old Ironforge Incursion", g="Earthseer Farsen", zm=1426, acc="EC", vs="ok" },
     { id=96394, lv=15, min=10, side="a", t="The Restless Dead", g="Afadra Dunwall", zm=1455, acc="E", vs="ok" },
     { id=96395, lv=15, min=10, t="An Ancient Grudge", g="Ghostly Attendant", acc="I", vs="ok" },
-    { id=96403, lv=15, min=10, t="Important Heirlooms", g="Thom Filch", zm=1455, acc="E", vs="ok" },
+    { id=96403, lv=15, min=10, side="a", t="Important Heirlooms", g="Thom Filch", zm=1455, acc="E", vs="ok" },
     { id=98423, lv=16, min=9, side="a", t="The Treaty of Understanding", item=281030, acc="I", vs="ok" },
   } },
   { key="Ragefire", inst=389, area=2437, status="verified", lv={13,13,18}, ent={1454,53.0,49.0}, q={
