@@ -193,6 +193,23 @@ local function Build(f, ctx)
     h.orow[i] = o
   end
   h.cinfo = NewFS(h, 11, false, INK.off, IW - 20)
+  -- (0.56.0) 진행 고정 켜기·끄기 (Active.lua). 켜져 있으면 지금 퀘스트를 끝낼 때까지 안내
+  h.hold = WashBtn(h, 58, 16, 10, true)
+  h.hold.fs:SetPoint("CENTER", h.hold, "CENTER", 0, 0)
+  h.hold.fs:SetJustifyH("CENTER")
+  h.hold.fn = function()
+    if K.ActiveCommand then K.ActiveCommand("고정") end
+    ctx.setDirty()
+    ctx.refresh()
+  end
+  h.hold.tip = function(b)
+    if not GameTooltip then return end
+    GameTooltip:SetOwner(b, "ANCHOR_BOTTOMLEFT")
+    GameTooltip:SetText("진행 고정")
+    GameTooltip:AddLine("켜면 지금 퀘스트를 끝내거나 포기할 때까지 위치가 바뀌어도 다른 퀘스트로 안내를 바꾸지 않습니다.", 1, 1, 1, true)
+    GameTooltip:AddLine("다른 퀘스트를 하려면 목록에서 단계를 누르세요. 지금 것만 풀기: /kqg 고정 해제", 0.7, 0.7, 0.7, true)
+    GameTooltip:Show()
+  end
 
   -- 다음
   h.ncap = NewFS(h, 10, false, INK.off, IW)
@@ -472,11 +489,45 @@ local function RightText(ctx, g)
 end
 
 -- 받은 퀘스트의 목표 (게임 퀘스트 목록에서 읽음)
+-- (0.55.0) KQG.ObjLines(ObjState.lua)가 있으면 목표마다 끝냄(✓)·지금 안내(▶)·남은 목표(·)을 붙이고,
+--   읽기에 실패해 마지막 확인 상태를 쓰는 중이면 첫 줄에 "확인 필요"를 붙입니다.
+local function ObjLinesOf(qid, g, out)
+  if not (qid and K.ObjLines) then return false end
+  local ok, lines, unsure = pcall(K.ObjLines, qid)
+  if not ok or type(lines) ~= "table" or #lines == 0 then return false end
+  local all = rawget(_G, "KQG_OBJ")
+  local rows = type(all) == "table" and all[qid] or nil
+  local loc, first = g.loc or {}, #out
+  local cur
+  for j, d in ipairs(lines) do
+    local o = rows and d.row and rows[d.row]
+    if not d.done and o and loc[6] ~= nil and (o[2] == loc[6] or (o[4] == loc[4] and o[5] == loc[5])) then cur = j break end
+  end
+  for j, d in ipairs(lines) do
+    if #out >= OBJ_N then break end
+    local mark
+    if d.done then mark = "|cff8cd98c✓|r "
+    elseif j == cur then mark = "|cfff2b851▶|r "
+    else mark = "· " end
+    local r
+    if d.done then r = 1
+    elseif d.have and d.need and d.need > 0 then r = math.min(1, d.have / d.need)
+    else r = 0 end
+    local name = tostring(d.name or "")
+    if unsure and #out == first then name = name .. Col(INK.warn, " (확인 필요)") end
+    out[#out + 1] = { name = mark .. name, have = d.have, need = d.need, r = r }
+  end
+  return true
+end
+
 local function Objectives(g)
   local out = {}
-  if g.kind ~= "doing" or not (C_QuestLog and C_QuestLog.GetQuestObjectives) then return out end
+  if g.kind ~= "doing" then return out end
   for qi = 1, math.min(2, #(g.quests or {})) do
-    local ok, objs = pcall(C_QuestLog.GetQuestObjectives, g.quests[qi])
+    local ok, objs = false, nil
+    if not ObjLinesOf(g.quests[qi], g, out) and C_QuestLog and C_QuestLog.GetQuestObjectives then
+      ok, objs = pcall(C_QuestLog.GetQuestObjectives, g.quests[qi])
+    end
     if ok and type(objs) == "table" then
       for _, ob in ipairs(objs) do
         local txt = ob.text
@@ -602,8 +653,21 @@ Render = function(f, ctx)
   y = y - 8
   h.cap:SetText("지금 할 일" .. (db.guideOff and Col(INK.warn, "  ·  안내 꺼짐") or ""))
   At(h.cap, h, ix, y)
+  local capY = y
   y = y - TextH(h.cap) - 4
   local g = steps[1]
+  if g and not min and K.ActiveCommand then
+    local on = not (db.activeHold == false)
+    local shown = on and K.ActiveShown and K.ActiveShown(g)
+    h.hold.fs:SetText(shown and "고정 중" or (on and "고정 켬" or "고정 끔"))
+    local c = shown and INK.warn or INK.off
+    h.hold.fs:SetTextColor(c[1], c[2], c[3])
+    h.hold:ClearAllPoints()
+    h.hold:SetPoint("TOPRIGHT", h, "TOPLEFT", ix + IW - 20, capY + 2)
+    h.hold:Show()
+  else
+    h.hold:Hide()
+  end
   local objs = {}
   if g then
     h.ctitle:SetText(TitleText(ctx, g))

@@ -600,9 +600,10 @@ local function ObjectiveSteps(qid, level)
   local out = {}
   if not rows then return out end
   local ko = inLog[qid] and LocalObjNames(qid, rows) or {}
+  local dn = (inLog[qid] and KQG.ObjDoneRows) and KQG.ObjDoneRows(qid, rows) or {}   -- (0.55.0) 끝낸 목표는 뺌
   for i, o in ipairs(rows) do
     local map = UiMapOf(o[3])
-    if map and Guide.XY(o[4], o[5]) then   -- (0.38.1) 좌표 없는(-1) 인스턴스 안 목표는 뺌
+    if map and not dn[i] and Guide.XY(o[4], o[5]) then   -- (0.38.1) 좌표 없는(-1) 인스턴스 안 목표는 뺌
       local name = (o[1] == "e") and "탐험 지점" or (ko[i] or o[2])
       table.insert(out, { kind = "doing", map = map, loc = { "q", qid, o[3], o[4], o[5], name, nil }, otype = o[1] })
     end
@@ -1083,11 +1084,17 @@ BuildPlan = function(level, m)
   -- 4) 수행 계획: 목표가 가까운 퀘스트를 한 구간으로 묶고, 거리와 난이도로 순서를 정한다
   local items = {}
   for qid in pairs(inLog) do
-    if not logComplete[qid] and OBJ[qid] then
+    if not logComplete[qid] and (OBJ[qid] or KQG.NoDataSpots) then
       local r = Q[qid]
       local pts = {}
-      for _, o in ipairs(OBJ[qid]) do
-        if UiMapOf(o[3]) == m and Guide.XY(o[4], o[5]) then pts[#pts + 1] = { x = o[4], y = o[5], name = (o[1] == "e") and "탐험 지점" or o[2], area = o[3] } end
+      local dn = (OBJ[qid] and KQG.ObjDoneRows) and KQG.ObjDoneRows(qid, OBJ[qid]) or {}   -- (0.55.0) 끝낸 목표의 위치는 뺌
+      for oi, o in ipairs(OBJ[qid] or {}) do
+        if not dn[oi] and UiMapOf(o[3]) == m and Guide.XY(o[4], o[5]) then pts[#pts + 1] = { x = o[4], y = o[5], name = (o[1] == "e") and "탐험 지점" or o[2], area = o[3] } end
+      end
+      -- (0.56.0) 목표 자료로 위치를 못 정함(호위·자료 없음·남은 목표 자료 없음): 게임 지도 표시, 호위면 목적지/시작 NPC (Active.lua)
+      if #pts == 0 and r and KQG.NoDataSpots then
+        local okN, alt = pcall(KQG.NoDataSpots, qid, m)
+        if okN and type(alt) == "table" then pts = alt end
       end
       if #pts > 0 then
         local ql = r[F_LVL] or 0
@@ -1302,6 +1309,7 @@ local function Compute()
   doneCache = {}
   chainCache = {}
   ReadLog()
+  if KQG.ObjBegin then KQG.ObjBegin() end   -- (0.55.0) 목표별 상태: 이번 계산 동안의 캐시 (ObjState.lua)
   local level = UnitLevel("player") or 1
   local m, ppx, ppy = PlayerPos()
   Guide.chainPos = { map = m, x = ppx, y = ppy }   -- (0.29.0) 선행 후보 중 가까운 것 고르기(Guide.ChainCost)
@@ -1620,6 +1628,16 @@ local function Compute()
         table.insert(steps, 1, g)
         break
       end
+    end
+  end
+  -- (0.56.0) 진행 고정: 지금 안내 중인 퀘스트의 단계를 맨 앞에 (경로 계산·파티원 순서로 바뀌지 않게, Active.lua)
+  if KQG.ActiveApply then
+    local okA, sA, unpin = pcall(KQG.ActiveApply, steps, pinned)
+    if okA and type(sA) == "table" then
+      steps = sA
+      if unpin then pinned = nil end
+    elseif not okA and ReportBug then
+      ReportBug("고정", tostring(sA), "")
     end
   end
   if t0 then Guide.computeMs = debugprofilestop() - t0 end
@@ -2372,6 +2390,7 @@ local function ForceDeferred(qid)
   db.planForce[qid] = true
   if db.planExtra then db.planExtra[qid] = nil end -- (0.50.0) 따로 받은 퀘스트도 동선에 넣음
   pinned = nil
+  if KQG.ActiveSet and inLog[qid] then KQG.ActiveSet(qid, "pick") end   -- (0.56.0) 사용자가 고름 → 진행 고정
   dirty = true
   Print("보류 퀘스트를 진행 목록에 넣었습니다: " .. QName(qid) .. (logElite[qid] and " (정예 - 파티 진행 필수)" or "") .. " (되돌리기: /kqg plan resetskip)")
 end
@@ -3404,6 +3423,7 @@ KQG.RaceBit = function() return playerRaceBit end
 KQG.ClassBit = function() return playerClassBit end
 KQG.Print = Print
 KQG.ReadLog = function() ReadLog() end
+KQG.MarkDirty = function() dirty = true end   -- (0.55.0) ObjState.lua 목표 이벤트
 KQG.RebuildIndex = function() doneCache = {} BuildIndex() dirty = true end
 -- 회색·연계 판정 (Cleanup.lua에서 씀)
 KQG.GrayRange = function() return GrayRange() end
@@ -3524,7 +3544,7 @@ SlashCmdList["KQG"] = function(msg)
     -- (0.39.0) 한 동선 계획(Planner.lua) / 예전 방식
     if msg == "동선 예전" or msg == "route classic" then db.routeMode = "classic"
     elseif msg == "동선 새" or msg == "route new" then db.routeMode = nil end
-    if KQG.Planner then KQG.Planner.last = nil end
+    if KQG.Planner then KQG.Planner.last = nil KQG.Planner.pick = {} end
     dirty = true
     Print("동선 계획: " .. (db.routeMode == "classic" and "예전 방식 (수락 NPC를 먼저 돌고 목표)" or "한 동선 (수락·목표·제출을 한 경로로)")
       .. "  바꾸기: /kqg 동선 새 · /kqg 동선 예전")
@@ -3638,7 +3658,10 @@ SlashCmdList["KQG"] = function(msg)
     Print("동선: " .. (db.routeMode == "classic" and "예전 방식" or "한 동선")
       .. (ps and (" / 지점 " .. ps.nodes .. "개 / 거리 약 " .. string.format("%.0f", ps.cost) .. "야드 / " .. (HOW[ps.how] or tostring(ps.how))) or "")
       .. (Guide.computeMs and string.format(" / 계산 %.1fms", Guide.computeMs) or ""))
+    if KQG.ActiveDebug then pcall(KQG.ActiveDebug) end
     if KQG.FlowDebug then pcall(KQG.FlowDebug) end
+  elseif KQG.ActiveCommand and KQG.ActiveCommand(msg) then
+    -- (0.56.0) /kqg 고정 · 고정 해제 (Active.lua)
   elseif KQG.FlowCommand and KQG.FlowCommand(msg) then
     -- (0.50.0) /kqg 자동수락 · 따로 · 잠금 (Flow.lua)
   else

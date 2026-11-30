@@ -19,6 +19,7 @@ P.MAX_PASS = 8             -- 경로 고치기 반복 한도
 P.BIG = 80                 -- 지점이 이보다 많으면 고치기를 2번만 (게임 Lua 5.1 계산 시간)
 P.last = nil               -- 지난 계산 { m = 지도, order = { 지점 key, ... } }
 P.stats = nil              -- 지난 계산 요약 (진단용)
+P.pick = {}                -- (0.56.0) 받은 퀘스트의 목표 이름마다 지난번 고른 위치 { x, y } (key "퀘스트|이름")
 
 -- 경로 계산 --------------------------------------------------------------------
 
@@ -232,7 +233,9 @@ function K.LinePlan(ctx)
 
   -- 3) 목표 위치: 목표 이름마다 한 곳(여러 곳이면 기준점에서 가장 가까운 곳)
   local pts, needQ, order = {}, {}, {}
-  local function Pick(q, list, ox, oy)
+  -- (0.56.0) sticky: 받은 퀘스트는 지난번 고른 위치가 아직 후보면 그대로 씀
+  --   (움직일 때마다 가장 가까운 위치가 바뀌어 묶음·순서가 흔들리던 문제). 새 위치가 P.STRAY야드 넘게 가까울 때만 바꿈
+  local function Pick(q, list, ox, oy, sticky)
     local best = {}
     local names = {}
     for _, p in ipairs(list) do
@@ -243,14 +246,25 @@ function K.LinePlan(ctx)
         best[nm] = { p = p, d = d }
       end
     end
+    if sticky then
+      for _, p in ipairs(list) do
+        local nm = tostring(p.name)
+        local old = P.pick[q .. "|" .. nm]
+        if old and old.x == p.x and old.y == p.y and best[nm].p ~= p then
+          local d = (ox and oy) and ctx.dist(ox, oy, p.x, p.y) or 0
+          if d <= best[nm].d + P.STRAY then best[nm] = { p = p, d = d } end
+        end
+      end
+    end
     for _, nm in ipairs(names) do
       local p = best[nm].p
+      if sticky then P.pick[q .. "|" .. nm] = { x = p.x, y = p.y } end
       pts[#pts + 1] = { x = p.x, y = p.y, name = p.name, area = p.area, q = q }
     end
     needQ[q] = true
     order[#order + 1] = q
   end
-  for _, it in ipairs(ctx.items or {}) do Pick(it.qid, it.pts, px, py) end
+  for _, it in ipairs(ctx.items or {}) do Pick(it.qid, it.pts, px, py, true) end
   local planned = {}
   for _, q in ipairs(accList) do
     local an = accOf[q]
@@ -322,7 +336,12 @@ function K.LinePlan(ctx)
     end
     ctx.sortQ(ids)
     local g = ctx.mk("doing", "MOVING_TO_OBJECTIVE", "exec" .. ids[1], ids, { "q", ids[1], rep.area, rep.x, rep.y, rep.name, nil })
-    local n = AddNode({ kind = "doing", x = rep.x, y = rep.y, key = "D" .. table.concat(ids, ","), step = g })
+    -- (0.56.0) 지점 key에 목표 이름을 넣음: 한 퀘스트의 목표 지점 여러 개가 모두 "D퀘스트"로 겹쳐
+    --   지난 순서(KeepOrder)를 되살리지 못하던 문제
+    local pk = {}
+    for _, p in ipairs(list) do pk[#pk + 1] = tostring(p.q) .. ":" .. tostring(p.name) end
+    table.sort(pk)
+    local n = AddNode({ kind = "doing", x = rep.x, y = rep.y, key = "D" .. table.concat(pk, ","), step = g })
     for _, q in ipairs(ids) do
       if planned[q] then
         g.planned = true

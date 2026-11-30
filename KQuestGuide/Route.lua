@@ -66,10 +66,11 @@ local function DataSpots(q)
   local all = rawget(_G, "KQG_OBJ")
   local rows = type(all) == "table" and all[q]
   if type(rows) ~= "table" then return out end
-  for _, o in ipairs(rows) do
+  local dn = (K.InLog and K.InLog(q) and K.ObjDoneRows) and K.ObjDoneRows(q, rows) or {}   -- (0.55.0) 끝낸 목표는 뺌
+  for oi, o in ipairs(rows) do
     local map = K.UiMapOf and K.UiMapOf(o[3])
     -- (0.38.1) (-1, -1)은 인스턴스 안이라 좌표 없음
-    if map and type(o[4]) == "number" and type(o[5]) == "number" and o[4] >= 0 and o[5] >= 0 then
+    if map and not dn[oi] and type(o[4]) == "number" and type(o[5]) == "number" and o[4] >= 0 and o[5] >= 0 then
       local name = (o[1] == "e") and "탐험 지점" or tostring(o[2] or "목표")
       out[#out + 1] = { map = map, loc = { "q", q, o[3], o[4], o[5], name } }
     end
