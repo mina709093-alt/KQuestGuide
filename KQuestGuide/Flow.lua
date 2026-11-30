@@ -89,11 +89,56 @@ local function NextOf(id)
   return type(n) == "number" and n or nil
 end
 
+-- (0.53.2) 잠금 정리. 잠금은 계정 공용(KQGDB)이라 다른 캐릭터에서 걸었거나, 제출 이벤트를 놓쳤거나(다른 애드온이 제출,
+-- 접속 끊김), 퀘스트를 포기하면 풀리지 않고 남아서 다른 퀘스트를 전혀 자동으로 받지 않았습니다(2026-11-30 저장 파일: 1183 잠금).
+--   * 이미 끝낸 퀘스트(목록에 없고 IsDone)는 다음 퀘스트로 바꾸고, 다음도 끝냈거나 없으면 뺍니다.
+--   * 다 빠지면 잠금을 풀고 알립니다.
+local function Me()
+  if not isFn(UnitName) then return nil end
+  local ok, n = pcall(UnitName, "player")
+  if not ok or type(n) ~= "string" or Secret(n) or n == "" then return nil end
+  if isFn(GetRealmName) then
+    local ok2, r = pcall(GetRealmName)
+    if ok2 and type(r) == "string" and not Secret(r) and r ~= "" then n = n .. "-" .. r end
+  end
+  return n
+end
+FL.Me = Me
+
+function FL.CleanLock()
+  local d = db()
+  if not d or type(d.planLock) ~= "table" then return end
+  local log = (K.LogSet and K.LogSet()) or {}
+  local IsDone = K.IsDone
+  if not isFn(IsDone) then return end
+  local out, changed = {}, false
+  for _, id in ipairs(d.planLock) do
+    local cur = id
+    local guard = 0
+    while cur and not log[cur] and IsDone(cur) and guard < 20 do
+      cur = NextOf(cur)
+      guard = guard + 1
+      changed = true
+    end
+    if cur then out[#out + 1] = cur end
+  end
+  if changed then
+    if #out == 0 then
+      d.planLock, d.planLockBy = nil, nil
+      Note("잠금 풀림: 잠근 퀘스트를 이미 끝냄")
+      Print("잠근 퀘스트를 이미 끝내서 진행 대상 잠금을 풀었습니다. 이제 안내 퀘스트를 다시 자동으로 받습니다.")
+    else
+      d.planLock = out
+    end
+  end
+end
+
 -- 돌려줌: acc[번호] = true(받을 퀘스트), turn[번호] = true(낼 퀘스트)
 function FL.Planned()
   local acc, turn = {}, {}
   local d = db()
   local log = (K.LogSet and K.LogSet()) or {}
+  pcall(FL.CleanLock)
   local lock = d and type(d.planLock) == "table" and #d.planLock > 0 and d.planLock or nil
   if lock then
     -- 잠금: 잠근 퀘스트와 그 다음 퀘스트만
@@ -207,7 +252,7 @@ function FL.OnTurnedIn(id)
       end
     end
     if #d.planLock == 0 then
-      d.planLock = nil
+      d.planLock, d.planLockBy = nil, nil
       Print("잠근 퀘스트를 모두 끝내서 진행 대상 잠금을 풀었습니다.")
     end
   end
@@ -245,6 +290,24 @@ end
 
 local function Busy() return Shift() or Combat() end
 
+-- (0.53.2) 잠금 때문에 받지 않은 퀘스트가 있으면 접속마다 한 번 알림 (잠금이 화면에 안 보여 모르고 지나쳤음)
+FL.lockTold = false
+local function Locked()
+  local d = db()
+  return d and type(d.planLock) == "table" and #d.planLock > 0 and d.planLock or nil
+end
+local function LockNames(lock)
+  local names = {}
+  for _, q in ipairs(lock) do names[#names + 1] = QName(q) end
+  return table.concat(names, ", ")
+end
+function FL.LockHint()
+  local lock = Locked()
+  if not lock or FL.lockTold then return end
+  FL.lockTold = true
+  Print("|cffc2b59e[진행 대상 잠금]|r " .. LockNames(lock) .. " 퀘스트만 자동으로 받는 중이라 다른 퀘스트는 받지 않았습니다. 풀려면 /kqg 잠금")
+end
+
 function FL.OnGossip()
   local s = Snapshot()
   if s.other then TellOther(s.other) return end
@@ -278,6 +341,7 @@ function FL.OnGossip()
           return
         end
       end
+      if #list > 0 then FL.LockHint() end
     end
   end
 end
@@ -319,6 +383,7 @@ function FL.OnGreeting()
           return
         end
       end
+      if n > 0 then FL.LockHint() end
     end
   end
 end
@@ -342,6 +407,7 @@ function FL.OnDetail()
   local id = DialogID()
   if not id then return end
   if not snap.acc[id] then
+    FL.LockHint()
     -- (0.52.2) 안내 퀘스트를 받거나 낸 직후 NPC에 남은 퀘스트 하나의 수락 창이 저절로 뜨면(예: 가즈로의 남쪽바다 해적단) 닫음.
     -- 직접 고른 창은 그대로 둠(시간이 지났거나 Shift). 다시 받으려면 Shift를 누르고 말을 걸면 됨
     -- (0.53.0) 파티원이 공유한 수락 창은 닫지 않음 (Party.lua가 자동 수락)
@@ -440,7 +506,7 @@ function FL.Command(msg)
     return true
   elseif w == "잠금" or w == "lock" then
     if type(d.planLock) == "table" and #d.planLock > 0 then
-      d.planLock = nil
+      d.planLock, d.planLockBy = nil, nil
       Print("진행 대상 잠금을 풀었습니다.")
       return true
     end
@@ -449,7 +515,7 @@ function FL.Command(msg)
     local ids = {}
     if g and type(g.quests) == "table" then for _, q in ipairs(g.quests) do ids[#ids + 1] = q end end
     if #ids == 0 then Print("지금 안내 중인 퀘스트가 없어 잠글 수 없습니다.") return true end
-    d.planLock = ids
+    d.planLock, d.planLockBy = ids, Me()
     local names = {}
     for _, q in ipairs(ids) do names[#names + 1] = QName(q) end
     Print("진행 대상을 잠갔습니다: " .. table.concat(names, ", ")
@@ -468,6 +534,24 @@ function FL.Debug()
   for i = 1, math.min(3, #FL.log) do Print("  최근: " .. FL.log[i]) end
 end
 K.FlowDebug = FL.Debug
+
+-- (0.53.2) 접속 때 잠금 확인: 다른 캐릭터가 건 잠금은 풀고, 남아 있으면 알림
+function FL.LoginLock()
+  local d = db()
+  if not Locked() then return end
+  local me = Me()
+  if d.planLockBy and me and d.planLockBy ~= me then
+    d.planLock, d.planLockBy = nil, nil
+    Print("다른 캐릭터에서 건 진행 대상 잠금이 남아 있어 풀었습니다.")
+    return
+  end
+  FL.CleanLock()
+  local lock = Locked()
+  if lock then
+    FL.lockTold = true
+    Print("|cffc2b59e[진행 대상 잠금]|r " .. LockNames(lock) .. " 퀘스트만 자동으로 받습니다. 풀려면 /kqg 잠금")
+  end
+end
 
 -- 이벤트 -------------------------------------------------------------------------
 local ev = CreateFrame("Frame")
@@ -490,7 +574,9 @@ ev:SetScript("OnEvent", function(_, e, a1, a2)
     elseif e == "QUEST_TURNED_IN" then FL.OnTurnedIn(a1)
     elseif e == "QUEST_REMOVED" then FL.Unmark(a1)
     elseif e == "PLAYER_LOGIN" then
-      if C_Timer and isFn(C_Timer.After) then C_Timer.After(5, function() pcall(FL.Prune) end) end
+      if C_Timer and isFn(C_Timer.After) then
+        C_Timer.After(5, function() pcall(FL.Prune) pcall(FL.LoginLock) end)
+      end
     end
   end)
   if not ok and K.ReportBug then K.ReportBug("진행제어", tostring(err), e) end
