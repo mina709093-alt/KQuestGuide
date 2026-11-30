@@ -105,6 +105,23 @@ local function Me()
 end
 FL.Me = Me
 
+-- (0.54.0) 잠금이 끝나면 잠금 때문에 따로 뺀 퀘스트("lock")를 다시 동선에 넣음.
+-- 잠금은 잠깐 한 퀘스트에 집중하는 기능이라, 풀린 뒤에도 그동안 받은 퀘스트가 계속 빠져 있으면 안내에서 사라짐
+-- (2026-11-30 저장 파일: 남은 잠금 때문에 12개가 보류에 [따로]로 남음)
+function FL.ReleaseLockExtras()
+  local d = db()
+  if not d or type(d.planExtra) ~= "table" then return 0 end
+  local n = 0
+  for id, why in pairs(d.planExtra) do
+    if why == "lock" then d.planExtra[id] = nil n = n + 1 end
+  end
+  if n > 0 then
+    Note("잠금 풀림: 따로 뺀 퀘스트 " .. n .. "개를 동선에 넣음")
+    Print("잠금 중에 받아 따로 뺐던 퀘스트 " .. n .. "개를 다시 동선에 넣었습니다.")
+  end
+  return n
+end
+
 function FL.CleanLock()
   local d = db()
   if not d or type(d.planLock) ~= "table" then return end
@@ -125,6 +142,7 @@ function FL.CleanLock()
   if changed then
     if #out == 0 then
       d.planLock, d.planLockBy = nil, nil
+      FL.ReleaseLockExtras()
       Note("잠금 풀림: 잠근 퀘스트를 이미 끝냄")
       Print("잠근 퀘스트를 이미 끝내서 진행 대상 잠금을 풀었습니다. 이제 안내 퀘스트를 다시 자동으로 받습니다.")
     else
@@ -253,6 +271,7 @@ function FL.OnTurnedIn(id)
     end
     if #d.planLock == 0 then
       d.planLock, d.planLockBy = nil, nil
+      FL.ReleaseLockExtras()
       Print("잠근 퀘스트를 모두 끝내서 진행 대상 잠금을 풀었습니다.")
     end
   end
@@ -308,6 +327,105 @@ function FL.LockHint()
   Print("|cffc2b59e[진행 대상 잠금]|r " .. LockNames(lock) .. " 퀘스트만 자동으로 받는 중이라 다른 퀘스트는 받지 않았습니다. 풀려면 /kqg 잠금")
 end
 
+-- (0.54.0) 완료한 퀘스트는 계획 앞 12단계에 없어도 NPC에서 냅니다(db.flowTurnAll == false면 예전처럼 계획만).
+-- 예: 도둑맞은 톱을 받으러 간 핼리건 터너에게 완료한 "네 이웃을 사랑하라"를 낼 수 있는데 그냥 지나침(2026-11-30 게임)
+local function TurnOK(id)
+  if snap.turn[id] then return true end
+  local d = db()
+  if not d or d.flowTurnAll == false then return false end
+  local log = (K.LogSet and K.LogSet()) or {}
+  return log[id] and true or false
+end
+FL.TurnOK = TurnOK
+
+-- (0.54.0) 퀘스트 목록 칸: 돌려줌 지금 수, 최대 수, 남은 칸
+FL.LOG_MAX = 25   -- 게임이 최대 수를 알려 주지 않을 때 (DaylightUI_Quests와 같은 값)
+local function Num(f, idx)
+  if not isFn(f) then return nil end
+  local r = { pcall(f) }
+  local v = r[1] and r[idx + 1]
+  if type(v) == "number" and not Secret(v) then return v end
+  return nil
+end
+function FL.LogRoom()
+  local CQ = C_QuestLog
+  local n = Num(CQ and CQ.GetNumQuestLogEntries, 2) or Num(rawget(_G, "GetNumQuestLogEntries"), 2)
+  if not n then
+    n = 0
+    for _ in pairs((K.LogSet and K.LogSet()) or {}) do n = n + 1 end
+  end
+  local max = Num(CQ and CQ.GetMaxNumQuestsCanAccept, 1) or Num(rawget(_G, "GetMaxNumQuestsCanAccept"), 1)
+  if not max then
+    local mq = rawget(_G, "MAX_QUESTS")
+    max = (type(mq) == "number" and mq > 0) and mq or FL.LOG_MAX
+  end
+  return n, max, max - n
+end
+
+-- (0.54.0) 목록이 가득 찼을 때 안내: 받지 않고, 근처에서 낼 완료 퀘스트와 정리 추천(낮은 레벨) 퀘스트를 알려 줌. 60초에 한 번
+FL.fullAt = -999
+function FL.FullAdvice(force)
+  local n, max, free = FL.LogRoom()
+  if free > 0 then return false end
+  if not force and Now() - FL.fullAt < 60 then return true end
+  FL.fullAt = Now()
+  Note("목록 가득: " .. n .. "/" .. max)
+  Print("|cffc2b59e[퀘스트 목록 가득]|r " .. n .. "/" .. max .. "개라 더 받지 않습니다. 받을 퀘스트는 뒤로 미루고 제출·목표를 먼저 안내합니다.")
+  local here
+  if C_Map and isFn(C_Map.GetBestMapForUnit) then
+    local ok, m = pcall(C_Map.GetBestMapForUnit, "player")
+    if ok and not Secret(m) then here = m end
+  end
+  local okR, ready = pcall(function() return K.ReadyList and K.ReadyList() or {} end)
+  local near = {}
+  for _, gr in ipairs(okR and ready or {}) do
+    if here and gr.map == here then
+      for _, it in ipairs(gr.items or {}) do near[#near + 1] = QName(it.qid) end
+    end
+  end
+  if #near > 0 then
+    Print("  이 지역에서 낼 수 있는 완료 퀘스트 " .. #near .. "개: " .. table.concat(near, ", ", 1, math.min(3, #near))
+      .. (#near > 3 and " 등" or "") .. " — 먼저 내면 칸이 생깁니다.")
+  end
+  local okC, rec = pcall(function() return K.CleanupRecommend and K.CleanupRecommend() or {} end)
+  rec = okC and rec or {}
+  if #rec > 0 then
+    local names = {}
+    for i = 1, math.min(3, #rec) do names[#names + 1] = rec[i].title .. " (Lv" .. tostring(rec[i].lv) .. ")" end
+    Print("  포기해도 되는 낮은 레벨 퀘스트 " .. #rec .. "개: " .. table.concat(names, ", ") .. (#rec > 3 and " 등" or "")
+      .. " — /kqg 정리 에서 확인하고 포기하세요.")
+  elseif #near == 0 then
+    Print("  정리를 추천할 낮은 레벨 퀘스트가 없습니다. 끝내기 어려운 퀘스트를 직접 포기하거나 목표를 먼저 끝내 제출하세요.")
+  end
+  return true
+end
+
+-- (0.54.0) 목록이 가득 찼으면 받을 단계(수락)를 첫 이동 단계 앞까지의 뒤로 미룸. 제출·목표 단계를 먼저 안내.
+-- 이동([다음 지역] 등) 단계 뒤로는 옮기지 않음(이 지역 수락을 남기고 떠나지 않게). KQuestGuide.lua Compute 끝에서 부름
+function FL.FullOrder(steps)
+  if type(steps) ~= "table" or #steps < 2 then return steps end
+  local d = db()
+  if not d or d.flowFullOrder == false then return steps end
+  local _, _, free = FL.LogRoom()
+  if free > 0 then return steps end
+  local t = #steps + 1
+  for i, g in ipairs(steps) do
+    if g.kind == "travel" then t = i break end
+  end
+  local front, back = {}, {}
+  for i = 1, t - 1 do
+    local g = steps[i]
+    if g.kind == "accept" then g.full = true back[#back + 1] = g else front[#front + 1] = g end
+  end
+  if #back == 0 or #front == 0 then return steps end
+  local out = {}
+  for _, g in ipairs(front) do out[#out + 1] = g end
+  for _, g in ipairs(back) do out[#out + 1] = g end
+  for i = t, #steps do out[#out + 1] = steps[i] end
+  return out
+end
+K.FullOrder = FL.FullOrder
+
 function FL.OnGossip()
   local s = Snapshot()
   if s.other then TellOther(s.other) return end
@@ -317,14 +435,18 @@ function FL.OnGossip()
   if isFn(C.GetActiveQuests) and isFn(C.SelectActiveQuest) then
     local ok, list = pcall(C.GetActiveQuests)
     if ok and type(list) == "table" then
-      for _, q in ipairs(list) do
-        local id = type(q) == "table" and q.questID
-        local done = type(q) == "table" and q.isComplete
-        if type(id) == "number" and not Secret(id) and not Secret(done) and done == true and s.turn[id] and CanAct("t", id) then
-          Mark("t", id)
-          Note("제출 고름: " .. QName(id))
-          pcall(C.SelectActiveQuest, id)
-          return
+      -- 안내 중인 퀘스트를 먼저, 그다음 계획 밖 완료 퀘스트 (0.54.0)
+      for pass = 1, 2 do
+        for _, q in ipairs(list) do
+          local id = type(q) == "table" and q.questID
+          local done = type(q) == "table" and q.isComplete
+          if type(id) == "number" and not Secret(id) and not Secret(done) and done == true
+            and (pass == 1 and s.turn[id] or pass == 2 and TurnOK(id)) and CanAct("t", id) then
+            Mark("t", id)
+            Note("제출 고름: " .. QName(id))
+            pcall(C.SelectActiveQuest, id)
+            return
+          end
         end
       end
     end
@@ -335,6 +457,7 @@ function FL.OnGossip()
       for _, q in ipairs(list) do
         local id = type(q) == "table" and q.questID
         if type(id) == "number" and not Secret(id) and s.acc[id] and CanAct("a", id) then
+          if FL.FullAdvice() then return end   -- (0.54.0) 목록이 가득 차면 고르지 않음
           Mark("a", id)
           Note("수락 고름: " .. QName(id))
           pcall(C.SelectAvailableQuest, id)
@@ -352,7 +475,13 @@ function FL.OnGreeting()
   if s.other then TellOther(s.other) return end
   if not FL.AutoOn() or Busy() then return end
   if isFn(GetNumActiveQuests) and isFn(GetActiveTitle) and isFn(SelectActiveQuest) then
-    local names = Names(s.turn)
+    local tset = {}
+    for id in pairs(s.turn) do tset[id] = true end
+    local d = db()
+    if d and d.flowTurnAll ~= false then   -- (0.54.0) 완료한 퀘스트는 계획 밖이어도 냄
+      for id in pairs((K.LogSet and K.LogSet()) or {}) do tset[id] = true end
+    end
+    local names = Names(tset)
     local ok, n = pcall(GetNumActiveQuests)
     if ok and type(n) == "number" and not Secret(n) then
       for i = 1, n do
@@ -377,6 +506,7 @@ function FL.OnGreeting()
         local ok2, title = pcall(GetAvailableTitle, i)
         local id = ok2 and type(title) == "string" and not Secret(title) and names[title]
         if id and CanAct("a", id) then
+          if FL.FullAdvice() then return end
           Mark("a", id)
           Note("수락 고름: " .. QName(id))
           pcall(SelectAvailableQuest, i)
@@ -423,6 +553,7 @@ function FL.OnDetail()
     local ok, pvp = pcall(QuestFlagsPVP)
     if ok and pvp and not Secret(pvp) then return end
   end
+  if FL.FullAdvice() then return end   -- (0.54.0) 목록이 가득 차면 창만 열어 둠
   FL.acted = Now()
   Note("수락: " .. QName(id))
   if isFn(QuestGetAutoAccept) and isFn(AcknowledgeAutoAcceptQuest) then
@@ -435,7 +566,7 @@ end
 function FL.OnProgress()
   if snap.other or not FL.AutoOn() or Busy() or CostsMoney() then return end
   local id = DialogID()
-  if not id or not snap.turn[id] then return end
+  if not id or not TurnOK(id) then return end
   if isFn(IsQuestCompletable) and isFn(CompleteQuest) then
     local ok, can = pcall(IsQuestCompletable)
     if ok and can and not Secret(can) then
@@ -450,7 +581,7 @@ end
 function FL.OnComplete(again)
   if snap.other or not FL.AutoOn() or Busy() or CostsMoney() then return end
   local id = DialogID()
-  if not id or not snap.turn[id] then return end
+  if not id or not TurnOK(id) then return end
   if not (isFn(GetNumQuestChoices) and isFn(GetQuestReward)) then return end
   local ok, n = pcall(GetNumQuestChoices)
   if not ok or type(n) ~= "number" or Secret(n) or n > 1 then return end
@@ -488,6 +619,19 @@ function FL.Command(msg)
     local s = FL.State()
     Print("안내 퀘스트만 자동 수락·제출: " .. s .. " (Shift를 누르고 말을 걸면 쉼)")
     return true
+  elseif w == "자동제출" or msg == "auto turnin" then
+    -- (0.54.0) 완료한 퀘스트를 계획 밖이어도 낼지
+    if rest == "켜기" or rest == "on" then d.flowTurnAll = true
+    elseif rest == "끄기" or rest == "off" then d.flowTurnAll = false
+    else d.flowTurnAll = (d.flowTurnAll == false) end
+    Print("완료한 퀘스트는 계획에 없어도 제출: " .. (d.flowTurnAll == false and "꺼짐 (안내 중인 퀘스트만 제출)" or "켜짐"))
+    return true
+  elseif w == "목록" or msg == "log room" then
+    -- (0.54.0) 퀘스트 목록 칸 확인과 가득 찼을 때 안내
+    local n, max, free = FL.LogRoom()
+    Print("퀘스트 목록: " .. n .. "/" .. max .. "개 (남은 칸 " .. math.max(0, free) .. ")")
+    if free <= 0 then FL.FullAdvice(true) end
+    return true
   elseif w == "따로" or w == "extra" then
     d.planExtra = type(d.planExtra) == "table" and d.planExtra or {}
     if rest == "넣기" or rest == "모두" or rest == "all" then
@@ -507,6 +651,7 @@ function FL.Command(msg)
   elseif w == "잠금" or w == "lock" then
     if type(d.planLock) == "table" and #d.planLock > 0 then
       d.planLock, d.planLockBy = nil, nil
+      FL.ReleaseLockExtras()
       Print("진행 대상 잠금을 풀었습니다.")
       return true
     end
@@ -538,10 +683,15 @@ K.FlowDebug = FL.Debug
 -- (0.53.2) 접속 때 잠금 확인: 다른 캐릭터가 건 잠금은 풀고, 남아 있으면 알림
 function FL.LoginLock()
   local d = db()
-  if not Locked() then return end
+  if not Locked() then
+    -- (0.54.0) 잠금은 없는데 잠금 때문에 뺀 퀘스트가 남아 있으면(0.53.2 이전에 풀린 잠금) 동선에 다시 넣음
+    if FL.ReleaseLockExtras() > 0 and K.Compute then K.Compute() end
+    return
+  end
   local me = Me()
   if d.planLockBy and me and d.planLockBy ~= me then
     d.planLock, d.planLockBy = nil, nil
+    FL.ReleaseLockExtras()
     Print("다른 캐릭터에서 건 진행 대상 잠금이 남아 있어 풀었습니다.")
     return
   end
@@ -571,6 +721,8 @@ ev:SetScript("OnEvent", function(_, e, a1, a2)
       local id = a1
       if type(a2) == "number" then id = a2 end
       FL.OnAccepted(id)
+      -- (0.54.0) 이번 수락으로 목록이 가득 찼으면 미리 알림 (목록 수는 조금 뒤에 바뀜)
+      if C_Timer and isFn(C_Timer.After) then C_Timer.After(1, function() pcall(FL.FullAdvice) end) end
     elseif e == "QUEST_TURNED_IN" then FL.OnTurnedIn(a1)
     elseif e == "QUEST_REMOVED" then FL.Unmark(a1)
     elseif e == "PLAYER_LOGIN" then

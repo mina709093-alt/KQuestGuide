@@ -774,6 +774,20 @@ local function Open()
   cf:Show()
 end
 
+-- (0.54.0) 정리 추천(cat "rec") 퀘스트 목록: { { id=, title=, lv= }, ... } 낮은 레벨부터. Flow.lua 목록 가득 안내에서 씀
+KQG.CleanupRecommend = function()
+  local ok, list = pcall(Collect)
+  local out = {}
+  for _, it in ipairs(ok and list or {}) do
+    if it.cat == "rec" then out[#out + 1] = { id = it.id, title = it.title, lv = it.lv } end
+  end
+  table.sort(out, function(a, b)
+    if (a.lv or 0) ~= (b.lv or 0) then return (a.lv or 0) < (b.lv or 0) end
+    return a.id < b.id
+  end)
+  return out
+end
+
 KQG.CleanupOpen = function()
   local ok, err = pcall(Open)
   if not ok then Print("퀘스트 정리 오류: " .. tostring(err)) end

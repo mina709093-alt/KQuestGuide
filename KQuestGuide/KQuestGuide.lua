@@ -1600,6 +1600,11 @@ local function Compute()
       end
     end
     steps = kept
+    -- (0.54.0) 퀘스트 목록이 가득 찼으면 수락 단계를 뒤로 (Flow.lua FL.FullOrder)
+    if KQG.FullOrder then
+      local okO, fo = pcall(KQG.FullOrder, steps)
+      if okO and type(fo) == "table" then steps = fo end
+    end
   end
   if KQG.PartyNeed then
     for _, g in ipairs(steps) do
