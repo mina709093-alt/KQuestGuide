@@ -2,6 +2,10 @@
 if not SangsuPack or not SangsuPack.RegisterChangelog then return end
 
 SangsuPack:RegisterChangelog("KQuestGuide", {
+  { ver = "0.59.0",
+    "아제로스 비서(AzerothCompanion)가 설치되어 있으면 /비서 화면에 지금 안내 단계가 한 줄 나오고, 비서 모듈 목록에 퀘스트 길잡이가 주축으로 붙습니다. 안내·자동 수락·화살표는 그대로입니다.",
+    "비서가 없으면 지금과 똑같이 혼자 동작합니다.",
+  },
   { ver = "0.58.2",
     "몬스터 이름표 옆 퀘스트 시작 아이템 아이콘에서 마우스를 뗄 때, DaylightUI 툴팁을 같이 쓰면 \"Can't measure restricted regions\" 오류가 나던 것을 고쳤습니다. 이제 이 아이콘이 띄운 툴팁만 닫습니다.",
   },
