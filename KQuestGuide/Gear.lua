@@ -816,11 +816,120 @@ local function DockGear()
   end
 end
 
-local function ShowItemTip(owner, id)
+-- (0.60.0) 색 있는 전체 아이템 링크. 정보가 아직 없거나 비밀값이면 nil
+local function FullLink(id)
+  if not id then return nil end
+  local ok, _, link = pcall(ItemInfo, id)
+  if ok and type(link) == "string" and not IsSecret(link) then return link end
+  return nil
+end
+
+-- (0.60.0) 지금 장비 비교 툴팁: 마우스를 올린 아이템과 같은 칸에 낀 아이템(반지·장신구·무기는 최대 2개)을
+--   자체 툴팁 KQGGearCompareTip1·2로 옆에 보여 줍니다. 게임 비교(Shift·"항상 비교")가 나오는 중이면 겹치지 않게 안 띄웁니다.
+--   (LootAssist 주사위 비교 RollCompare와 같은 방식. DaylightUI가 Shift 없이 게임 비교 툴팁을 숨길 수 있어서)
+local cmpTips = {}
+local function GameCompares()
+  local TU = rawget(_G, "TooltipUtil")
+  if type(TU) == "table" and type(TU.ShouldDoItemComparison) == "function" then
+    local ok, want = pcall(TU.ShouldDoItemComparison, GameTooltip)
+    if ok then return want == true end
+  end
+  local imc = rawget(_G, "IsModifiedClick")
+  if type(imc) == "function" then
+    local ok, want = pcall(imc, "COMPAREITEMS")
+    return ok and want == true
+  end
+  return false
+end
+local function CompareLinks(loc)
+  local out = {}
+  for _, slot in ipairs(SLOT_OF[loc] or {}) do
+    local link = GetInventoryItemLink("player", slot)
+    if type(link) == "string" and not IsSecret(link) then
+      local ok = true
+      if slot == 17 and loc == "INVTYPE_WEAPON" then
+        local _, _, _, t2 = InfoInstant(link)
+        ok = (t2 == "INVTYPE_WEAPON" or t2 == "INVTYPE_WEAPONOFFHAND")
+      end
+      if ok and #out < 2 then out[#out + 1] = link end
+    end
+  end
+  return out
+end
+local function HideCompare()
+  for _, t in ipairs(cmpTips) do if t:IsShown() then t:Hide() end end
+end
+local function ShowCompare(loc)
+  HideCompare()
+  if not (loc and GameTooltip and GameTooltip:IsShown()) or GameCompares() then return end
+  local prev = GameTooltip
+  for i, link in ipairs(CompareLinks(loc)) do
+    local t = cmpTips[i]
+    if not t then
+      t = CreateFrame("GameTooltip", "KQGGearCompareTip" .. i, UIParent, "GameTooltipTemplate")
+      t.head = t:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+      t.head:SetPoint("BOTTOMLEFT", t, "TOPLEFT", 2, 2)
+      t.head:SetText("지금 장비")
+      cmpTips[i] = t
+    end
+    -- 주인을 GameTooltip으로 두어, 다른 곳에서 GameTooltip을 숨겨도 같이 숨게 함
+    t:SetOwner(GameTooltip, "ANCHOR_NONE")
+    t:ClearAllPoints()
+    t:SetPoint("TOPLEFT", prev, "TOPRIGHT", 2, 0)
+    local ok = pcall(t.SetHyperlink, t, link)
+    if ok then t:Show() prev = t else t:Hide() end
+  end
+end
+
+local function ShowItemTip(owner, id, loc)
   if not (id and GameTooltip) then return end
   GameTooltip:SetOwner(owner, "ANCHOR_RIGHT")
-  GameTooltip:SetHyperlink("item:" .. id)
+  GameTooltip:SetHyperlink(FullLink(id) or ("item:" .. id))
   GameTooltip:Show()
+  if not loc then
+    local _, _, _, l = InfoInstant(id)
+    loc = l
+  end
+  pcall(ShowCompare, loc)
+end
+local function HideItemTip()
+  HideCompare()
+  if GameTooltip then GameTooltip:Hide() end
+end
+
+-- (0.60.0) Shift+클릭: 채팅 입력창에 링크 넣기(입력창이 닫혀 있으면 링크를 넣은 채로 엶), Ctrl+클릭: 미리보기.
+--   Shift·Ctrl을 누르지 않았으면 아무것도 하지 않고 false(카드 선택은 예전 그대로).
+--   누른 채면 게임 기본 HandleModifiedItemClick에 맡기고 true(돌려주는 값과 상관없이: 링크가 두 번 들어가지 않게).
+--   그 함수가 없을 때만 Shift면 직접 넣습니다.
+local function KeyDown(name)
+  local f = rawget(_G, name)
+  if type(f) ~= "function" then return false end
+  local ok, r = pcall(f)
+  return ok and r and true or false
+end
+local function ModifiedClick(id)
+  local shiftDown, ctrlDown = KeyDown("IsShiftKeyDown"), KeyDown("IsControlKeyDown")
+  if not (shiftDown or ctrlDown) then return false end
+  local link = FullLink(id)
+  if not link then return false end
+  local h = rawget(_G, "HandleModifiedItemClick")
+  if type(h) == "function" then
+    pcall(h, link)
+    return true
+  end
+  if shiftDown then
+    local ins = rawget(_G, "ChatEdit_InsertLink")
+    if type(ins) == "function" then
+      local ok, r = pcall(ins, link)
+      if ok and r then return true end
+    end
+    local open = rawget(_G, "ChatFrame_OpenChat")
+    if type(open) == "function" then
+      local ok = pcall(open, link)
+      if ok then return true end
+    end
+  end
+  return false
 end
 
 local function RefreshGear()
@@ -1052,8 +1161,9 @@ local function BuildCard(f)
   c.ib:SetPoint("TOPLEFT", c, "TOPLEFT", 10, -24)
   c.icon = c.ib:CreateTexture(nil, "ARTWORK")
   c.icon:SetAllPoints(c.ib)
-  c.ib:SetScript("OnEnter", function() if c.e then ShowItemTip(c.ib, c.e.id) end end)
-  c.ib:SetScript("OnLeave", function() if GameTooltip then GameTooltip:Hide() end end)
+  c.ib:SetScript("OnEnter", function() if c.e then ShowItemTip(c.ib, c.e.id, c.e.loc) end end)
+  c.ib:SetScript("OnLeave", HideItemTip)
+  c.ib:SetScript("OnClick", function() if c.e then ModifiedClick(c.e.id) end end) -- (0.60.0) Shift 링크·Ctrl 미리보기
   c.name = NoWrap(NewFS(c, 14, true, INK.title, GIW - 20 - 46 - 70))
   c.name:SetPoint("TOPLEFT", c, "TOPLEFT", 56, -26)
   c.sub = NoWrap(NewFS(c, 11, false, INK.off, GIW - 20 - 46))
@@ -1290,15 +1400,17 @@ local function BuildGear()
     row:RegisterForClicks("LeftButtonUp", "RightButtonUp")
     row:SetScript("OnEnter", function()
       S.Solid(row.hl, { 1, 1, 1 }, 0.06)
-      if row.e then ShowItemTip(row, row.e.id) end
+      if row.e then ShowItemTip(row, row.e.id, row.e.loc) end
     end)
     row:SetScript("OnLeave", function()
       S.Solid(row.hl, { 1, 1, 1 }, 0)
-      if GameTooltip then GameTooltip:Hide() end
+      HideItemTip()
     end)
     row:SetScript("OnClick", function(s, button)
       button = button or arg1
       if not row.e then return end
+      -- (0.60.0) Shift·Ctrl 왼쪽 클릭은 링크 넣기·미리보기만 하고 카드 선택은 그대로
+      if button ~= "RightButton" and ModifiedClick(row.e.id) then return end
       if button == "RightButton" then
         Ignore(row.e)
       else
@@ -1348,7 +1460,7 @@ local function BuildGear()
   un:Hide()
   f.unignore = un
 
-  f:SetScript("OnHide", function() menu:Hide() if GameTooltip then GameTooltip:Hide() end end)
+  f:SetScript("OnHide", function() menu:Hide() HideItemTip() end)
   local acc, lastKey = 0, nil
   f:SetScript("OnUpdate", function(_, el)
     acc = acc + (el or arg1 or 0)

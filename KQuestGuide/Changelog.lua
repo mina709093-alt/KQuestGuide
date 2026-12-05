@@ -2,6 +2,10 @@
 if not SangsuPack or not SangsuPack.RegisterChangelog then return end
 
 SangsuPack:RegisterChangelog("KQuestGuide", {
+  { ver = "0.60.0",
+    "추천 장비 창(/kqg gear)의 아이템을 Shift+클릭하면 채팅 입력창에 아이템 링크가 들어갑니다. Ctrl+클릭은 미리보기입니다.",
+    "추천 장비 창의 아이템에 마우스를 올리면 그 칸에 지금 끼고 있는 장비 툴팁도 옆에 같이 보여 줍니다(반지·장신구·무기는 두 개까지).",
+  },
   { ver = "0.59.0",
     "아제로스 비서(AzerothCompanion)가 설치되어 있으면 /비서 화면에 지금 안내 단계가 한 줄 나오고, 비서 모듈 목록에 퀘스트 길잡이가 주축으로 붙습니다. 안내·자동 수락·화살표는 그대로입니다.",
     "비서가 없으면 지금과 똑같이 혼자 동작합니다.",
