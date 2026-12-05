@@ -11,6 +11,7 @@
 --    잠금 중에 받은 계획 밖 퀘스트. 동선(목표·제출)에 넣지 않고 "보류" 목록에 [따로]로 보입니다.
 --    누르면(KQuestGuide.lua ForceDeferred) 다시 동선에 들어갑니다. 목록에서 빠지면 기록도 지웁니다.
 -- 4) 진행 대상 잠금(db.planLock = { 번호, ... }): 잠근 퀘스트와 그 다음 퀘스트만 "계획"으로 봅니다.
+--    (0.57.1) 새 잠금은 만들지 않고 진행 고정(Active.lua)을 씁니다. 예전에 걸린 잠금을 읽고 푸는 코드는 그대로 둡니다.
 local K = KQG
 if type(K) ~= "table" then return end
 
@@ -530,12 +531,25 @@ local function CostsMoney()
   return ok and type(m) == "number" and not Secret(m) and m > 0
 end
 
+-- (0.57.1) 방금 낸 안내 퀘스트의 후속인지. 게임은 연계 퀘스트를 내면 새 대화창 없이 다음 수락 창을 바로 띄우는데,
+-- 대화를 열 때 찍은 계획(snap.acc)에는 그 후속이 없어 "계획 밖 창"으로 닫히던 문제.
+-- QUEST_TURNED_IN이 먼저 오면 FL.follow, 수락 창이 먼저 오면 방금(FL.AFTER 안) 길잡이가 보상을 누른 안내 퀘스트의 F.NEXT로 봄
+FL.done = nil              -- { id, at }: 길잡이가 마지막으로 보상을 누른 안내 퀘스트
+function FL.IsFollow(id)
+  local t = FL.follow[id]
+  if t and Now() - t < 120 then return true end
+  local dn = FL.done
+  if dn and Now() - dn.at <= FL.AFTER and snap.turn[dn.id] and NextOf(dn.id) == id then return true end
+  return false
+end
+
 function FL.OnDetail()
   -- 대화창 없이 바로 수락 창이 뜨는 NPC·아이템도 있어 여기서도 찍음(이미 찍었으면 그대로)
   if Now() - snap.at > FL.TALK then Snapshot() end
   if snap.other or not FL.AutoOn() or Busy() then return end
   local id = DialogID()
   if not id then return end
+  if not snap.acc[id] and FL.IsFollow(id) then snap.acc[id] = true end   -- (0.57.1)
   if not snap.acc[id] then
     FL.LockHint()
     -- (0.52.2) 안내 퀘스트를 받거나 낸 직후 NPC에 남은 퀘스트 하나의 수락 창이 저절로 뜨면(예: 가즈로의 남쪽바다 해적단) 닫음.
@@ -590,6 +604,7 @@ function FL.OnComplete(again)
     return
   end
   FL.acted = Now()
+  FL.done = { id = id, at = FL.acted }   -- (0.57.1) FL.IsFollow
   Note("보상 받음: " .. QName(id))
   pcall(GetQuestReward, n)
 end
@@ -655,16 +670,14 @@ function FL.Command(msg)
       Print("진행 대상 잠금을 풀었습니다.")
       return true
     end
-    local steps = (K.Steps and K.Steps()) or {}
-    local g = steps[1]
-    local ids = {}
-    if g and type(g.quests) == "table" then for _, q in ipairs(g.quests) do ids[#ids + 1] = q end end
-    if #ids == 0 then Print("지금 안내 중인 퀘스트가 없어 잠글 수 없습니다.") return true end
-    d.planLock, d.planLockBy = ids, Me()
-    local names = {}
-    for _, q in ipairs(ids) do names[#names + 1] = QName(q) end
-    Print("진행 대상을 잠갔습니다: " .. table.concat(names, ", ")
-      .. ". 끝내거나 /kqg 잠금 을 다시 칠 때까지 이 퀘스트와 다음 퀘스트만 자동으로 받고, 그 밖에 받은 퀘스트는 따로 받은 퀘스트로 뺍니다.")
+    -- (0.57.1) 새 잠금은 만들지 않음. 같은 목적의 진행 고정(0.56.0, 창 [고정] 버튼)을 씀.
+    -- 잠금은 화면에 안 보이고, 잠금 중 직접 받은 퀘스트까지 동선에서 빼서 안내가 멈춘 것처럼 보였음.
+    -- 예전에 걸어 둔 잠금은 위에서처럼 /kqg 잠금 으로 풀리고, 남은 잠금 정리(CleanLock·LoginLock)도 그대로
+    local hold = d.activeHold == false and "꺼짐" or "켜짐"
+    local q = K.ActiveGet and K.ActiveGet()
+    Print("진행 대상 잠금은 이제 진행 고정으로 대신합니다. 진행 고정: " .. hold
+      .. (q and (" (지금 「" .. QName(q) .. "」)") or "")
+      .. ". 켜기·끄기: 창의 [고정] 버튼 또는 /kqg 고정 · 지금 것만 풀기: /kqg 고정 해제")
     return true
   end
   return false

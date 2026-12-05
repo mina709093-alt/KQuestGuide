@@ -417,7 +417,7 @@ local function BasicOk(id, level, range)
   local r = Q[id]
   if not r then return false end
   local d = db()
-  if d.skipped[id] or (d.gearIgnore and d.gearIgnore[id]) then return false end
+  if d.skipped[id] or (K.autoSkip and K.autoSkip[id]) or (d.gearIgnore and d.gearIgnore[id]) then return false end
   if r[F.MIN] and r[F.MIN] > level + range then return false end
   if r[F.MAXLVL] and level > r[F.MAXLVL] then return false end
   if r[F.FLAGS] and math.floor(r[F.FLAGS]) % 2 == 1 then return false end

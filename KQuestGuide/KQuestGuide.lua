@@ -272,7 +272,7 @@ local CHAIN_DEPTH = 8
 local function CanTakeLater(id, level)
   local r = Q[id]
   if not r then return false end
-  if db.skipped[id] or IsDone(id) then return false end
+  if db.skipped[id] or (KQG.autoSkip and KQG.autoSkip[id]) or IsDone(id) then return false end
   if r[F_MAXLVL] and level > r[F_MAXLVL] then return false end
   if r[F_FLAGS] and math.floor(r[F_FLAGS]) % 2 == 1 then return false end
   if r.bl and KQG.Hidden(id) then return false end -- (0.31.1) BlockData.lua: 받을 수 없음·닫힌 축제
@@ -398,7 +398,7 @@ end
 local function Basic(id, level)
   local r = Q[id]
   if not r then return false end
-  if db.skipped[id] then return false end
+  if db.skipped[id] or (KQG.autoSkip and KQG.autoSkip[id]) then return false end   -- (0.57.1) 자동 건너뛰기는 이번 접속 동안만
   if DoneC(id) or inLog[id] then return false end
   if (r[F_MIN] or 0) > level then return false end
   if r[F_MAXLVL] and level > r[F_MAXLVL] then return false end
@@ -2251,7 +2251,10 @@ local function UndoSkip()
     Print("되돌릴 건너뛰기가 없습니다.")
     return
   end
-  for _, id in ipairs(lastSkip) do db.skipped[id] = nil end
+  for _, id in ipairs(lastSkip) do
+    db.skipped[id] = nil
+    if KQG.autoSkip then KQG.autoSkip[id] = nil end   -- (0.57.1)
+  end
   lastSkip = {}
   dirty = true
 end
@@ -3361,6 +3364,7 @@ npcFrame:SetScript("OnEvent", function()
   if not okn or type(npcName) ~= "string" or Guide.Secret(npcName) or npcName == "" then return end
   local titles, ids, known = OfferedTitles()
   if not known then return end
+  KQG.autoSkip = KQG.autoSkip or {}   -- (0.57.1)
   local level = UnitLevel("player") or 1
   local marked, ids2 = {}, {}
   for i = 1, math.min(#steps, 8) do
@@ -3369,8 +3373,9 @@ npcFrame:SetScript("OnEvent", function()
       for _, id in ipairs(g.quests) do
         -- 회색 퀘스트는 게임 설정(낮은 레벨 퀘스트 표시)에 따라 대화창에 안 나올 수 있어 건너뛰지 않음
         local gray = Q[id] and IsGrayLevel(Q[id][F_LVL], level)
-        if not gray and not inLog[id] and not db.skipped[id] and not Guide.Offered(id, titles, ids) then
-          db.skipped[id] = true
+        if not gray and not inLog[id] and not db.skipped[id] and not KQG.autoSkip[id] and not Guide.Offered(id, titles, ids) then
+          -- (0.57.1) 저장하지 않고 이번 접속 동안만 (KQGDB는 계정 공통이라 다른 캐릭터에서도 영구히 빠졌음)
+          KQG.autoSkip[id] = true
           marked[#marked + 1] = QName(id)
           ids2[#ids2 + 1] = id
         end
@@ -3379,7 +3384,7 @@ npcFrame:SetScript("OnEvent", function()
   end
   if #marked > 0 then
     lastSkip = ids2   -- (0.38.1) /kqg back 으로 이번 것만 되돌림 (예전에는 비워서 되돌릴 수 없었음)
-    Print(npcName .. "에게 [" .. table.concat(marked, ", ") .. "] 수락 항목이 없어 건너뜁니다. (되돌리기: /kqg back)")
+    Print(npcName .. "에게 [" .. table.concat(marked, ", ") .. "] 수락 항목이 없어 이번 접속 동안 건너뜁니다. (되돌리기: /kqg back)")
     pinned = nil
     dirty = true
   end
@@ -3387,6 +3392,8 @@ end)
 
 KQG = KQG or {}
 KQG.Q = Q
+-- (0.57.1) 대화창에 안 보여 자동으로 건너뛴 퀘스트 (저장 안 함, 이번 접속 동안만). 직접 건너뛴 것은 db.skipped
+KQG.autoSkip = KQG.autoSkip or {}
 -- (0.31.1) 안내 제외 (BlockData.lua가 KQG_DATA[번호].bl 에 붙인 표시)
 --   "x" = 받을 수 없는 퀘스트(게임에 없음·중복·다른 확장팩 전용 등): 안내하지 않음
 --   "e" = 축제 퀘스트: Questie가 "지금 열린 축제 퀘스트"로 본 것만 안내 (Questie가 없으면 안내하지 않음)
@@ -3602,6 +3609,7 @@ SlashCmdList["KQG"] = function(msg)
     if KQG.AreaCommand then KQG.AreaCommand(msg:match("^%S+%s+(.*)$") or "") end
   elseif msg == "reset" then
     db.skipped = {}
+    KQG.autoSkip = {}   -- (0.57.1)
     pinned = nil
     dirty = true
     Print("건너뛴 퀘스트를 모두 되돌렸습니다.")
@@ -3664,6 +3672,8 @@ SlashCmdList["KQG"] = function(msg)
     -- (0.56.0) /kqg 고정 · 고정 해제 (Active.lua)
   elseif KQG.FlowCommand and KQG.FlowCommand(msg) then
     -- (0.50.0) /kqg 자동수락 · 따로 · 잠금 (Flow.lua)
+  elseif KQG.TraceCommand and KQG.TraceCommand(msg) then
+    -- (0.57.0) /kqg 동선기록 [끄기·켜기·지우기] (Trace.lua)
   else
     if frame:IsShown() then frame:Hide() else frame:Show() end
   end
