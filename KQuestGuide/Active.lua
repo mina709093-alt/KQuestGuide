@@ -8,7 +8,13 @@
 --     * 사용자가 끄거나 풂: 창 [고정] 버튼·/kqg 고정, /kqg 고정 해제
 --   위치·하위 지역·다른 퀘스트 NPC 접근·목표 일부 획득·파티원 위치·경로 재계산으로는 바뀌지 않습니다.
 -- KQuestGuide.lua의 Compute 맨 끝(파티 합치기·수락 정리·목록 가득 정리·pinned 뒤)에서 KQG.ActiveApply를 부릅니다.
--- 저장: db.active = { q = 퀘스트, by = 캐릭터 }, db.activeHold(false면 끔, 없으면 켬)
+-- 저장: db.active = { q = 퀘스트, by = 캐릭터, why = 정한 이유(0.58.0) }, db.activeHold(false면 끔, 없으면 켬)
+-- (0.58.0) 동선 기록 분석(2026-12-05)에서 찾은 왕복을 줄임:
+--   * 경로 계획이 고른 고정 퀘스트(why "plan", 예전 저장분처럼 이유가 없으면 같게 봄)는 목표를 다 하면 풉니다.
+--     제출은 경로 계획 자리에 둡니다(예전에는 먼 제출이 맨 앞으로 와서 "목표 → 마을 → 다시 목표" 왕복이 생겼음).
+--     직접 고른 퀘스트(pick)와 호위(escort)는 예전처럼 제출까지 고정합니다.
+--   * 지금 자리에서 NEAR야드 안의 제출 단계는 고정 단계보다 앞에 둡니다(바로 옆 NPC를 두고 멀리 가지 않게). 수락은 그대로.
+--     직접 고른 단계가 맨 앞이거나 호위 중이면 하지 않습니다.
 
 local K = KQG
 if type(K) ~= "table" then return end
@@ -21,6 +27,7 @@ A.failSaid = {}       -- 실패 안내를 한 퀘스트
 A.lastLoc = nil       -- 지난번 맨 앞 목표 단계의 위치 표시 (같은 목표를 계속 안내)
 A.applied = nil       -- 지난 적용 결과: true 맨 앞에 둠, false 이 지도에 단계 없음, nil 고정 없음
 A.why = nil           -- 정한 이유 "plan" | "pick" | "escort"
+A.NEAR = 150          -- (0.58.0) 이 거리(야드) 안의 제출은 고정 단계보다 앞 (Planner P.LINK와 같은 값)
 
 local function DB() return K.DB and K.DB() or nil end
 local function Now() return (GetTime and GetTime()) or 0 end
@@ -52,9 +59,27 @@ function K.ActiveSet(q, why)
   local d = DB()
   if not d or type(q) ~= "number" then return end
   local old = K.ActiveGet()
-  d.active = { q = q, by = Me() }
+  d.active = { q = q, by = Me(), why = why }
   A.why = why
   if old ~= q then A.lastLoc = nil end
+end
+
+-- (0.58.0) 정한 이유: 이번 접속 값 → 저장된 값 (예전 저장분은 nil)
+local function Why()
+  if A.why then return A.why end
+  local d = DB()
+  local a = d and d.active
+  return type(a) == "table" and type(a.why) == "string" and a.why or nil
+end
+
+-- (0.58.0) 단계까지의 거리(야드). 다른 지도이거나 모르면 nil
+local function StepDist(g)
+  local l = type(g) == "table" and g.loc
+  if type(l) ~= "table" or type(l[4]) ~= "number" or type(l[5]) ~= "number" or not K.Measure then return nil end
+  local m = g.map or (l[3] and K.UiMapOf and K.UiMapOf(l[3]))
+  if not m then return nil end
+  local ok, dist = pcall(K.Measure, m, l[4], l[5])
+  return ok and type(dist) == "number" and dist or nil
 end
 
 function K.ActiveRelease()
@@ -219,6 +244,14 @@ function K.ActiveApply(steps, pinned)
     A.lastLoc = (g1.kind == "doing") and LocSig(g1) or nil   -- 고른 목표를 그대로 맨 앞에
     pinG = g1
   end
+  -- (0.58.0) 경로 계획이 고른 고정 퀘스트를 다 끝냈으면 풂: 제출은 경로 계획 자리에서 (먼 제출을 맨 앞으로 옮기지 않음)
+  if q and not pinG and Complete(q) then
+    local why = Why()
+    if why ~= "pick" and why ~= "escort" then
+      K.ActiveRelease()
+      q = nil
+    end
+  end
   -- 아직 없으면 경로 계획의 첫 단계가 수행 단계일 때 그 퀘스트
   if not q then
     local nq = QuestOf(steps[1], false)
@@ -258,7 +291,23 @@ function K.ActiveApply(steps, pinned)
   end
   A.lastLoc = (mine[1].kind == "doing") and LocSig(mine[1]) or nil
   A.applied = true
+  -- (0.58.0) 바로 옆(NEAR야드 안) 제출은 고정 단계보다 앞 (수락은 0.56.0처럼 NPC 옆을 지나가도 흔들리지 않게 그대로)
+  local near = {}
+  if not pinG and Why() ~= "escort" then
+    local keep = {}
+    for _, g in ipairs(rest) do
+      -- 지금 낼 수 있는 제출만 (Planner의 "받은 뒤·끝낸 뒤 제출" 예정 단계는 순서 조건이 있어 옮기지 않음)
+      local ready = g.kind == "turnin" and type(g.quests) == "table" and #g.quests > 0
+      if ready then
+        for _, x in ipairs(g.quests) do if not Complete(x) then ready = false break end end
+      end
+      local d = ready and StepDist(g) or nil
+      if d and d <= A.NEAR then near[#near + 1] = g else keep[#keep + 1] = g end
+    end
+    rest = keep
+  end
   local out = {}
+  for _, g in ipairs(near) do out[#out + 1] = g end
   for _, g in ipairs(mine) do out[#out + 1] = g end
   for _, g in ipairs(rest) do out[#out + 1] = g end
   return out, unpin

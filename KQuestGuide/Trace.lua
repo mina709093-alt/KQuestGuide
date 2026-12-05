@@ -15,6 +15,10 @@
 --   t 제출          q
 --   d 포기          q (목록에서 빠졌는데 1초 안에 제출이 없었음)
 --   l 레벨 오름      lv
+--   (0.58.0) f 실패      q (C_QuestLog.IsFailed가 있을 때, 받은 뒤 한 번)
+--   (0.58.0) m 기준 지역  am(새 기준 지도), from(예전 기준 지도). 접속 뒤 처음 정해질 때도 남김
+--   (0.58.0) k 건너뜀     q, why("manual" 직접 · "nodialog" 대화창이 열리지 않음 · "notoffered" NPC는 있는데 퀘스트 없음)
+--   (0.58.0) a의 ps=1    받는 순간 다시 계산되어 수락 단계가 빠졌을 때, 직전(2초 안) 계획에서 찾은 pl
 --   위치가 있는 기록에는 모두 그때 내 위치 m·x·y가 붙습니다(읽을 수 없으면 없음).
 -- 크기: 캐릭터마다 최대 MAX_EV개. 넘으면 오래된 것부터 CUT개를 지우고 dropped에 셉니다.
 -- 끄기·켜기·지우기: /kqg 동선기록 끄기 · 켜기 · 지우기 (기본 켜짐, db.trace.on == false면 꺼짐)
@@ -36,6 +40,9 @@ local lastSig = nil
 local objCache = {}    -- [퀘스트] = { [목표 번호] = 가진 수, done = 다 함 기록 여부 }
 local objReady = false -- 접속 뒤 첫 훑기는 기록하지 않고 지금 상태만 채움
 local turnedAt = {}    -- [퀘스트] = 제출한 시각(GetTime)
+local failSeen = {}    -- (0.58.0) [퀘스트] = 실패를 이미 봄
+local snapAcc = nil    -- (0.58.0) 직전 계획의 [퀘스트] = 몇 번째 수락 단계
+local lastAnchor = nil -- (0.58.0) 지난번 기준 지도
 
 local function Now() return (GetTime and GetTime()) or 0 end
 local function Clock() return (time and time()) or 0 end
@@ -212,9 +219,43 @@ function TR.CheckPos()
   TR.Add({ k = "p", m = m, x = x, y = y }, false)
 end
 
+-- (0.58.0) 직전 계획의 수락 단계 위치 (받는 순간 다시 계산되어 빠져도 계획 안이었는지 알 수 있게)
+function TR.Snap()
+  local st = Steps()
+  if not st then return end
+  local s = {}
+  for i, g in ipairs(st) do
+    if g.kind == "accept" then
+      for _, x in ipairs(g.quests or {}) do if type(x) == "number" and not s[x] then s[x] = i end end
+    end
+  end
+  snapAcc = s
+end
+
+-- (0.58.0) 기준 지역이 바뀌면 기록
+function TR.CheckAnchor()
+  if not TR.On() or not K.GetAnchor then return end
+  local ok, a = pcall(K.GetAnchor)
+  a = ok and Num(a) or nil
+  if not a or a == lastAnchor then return end
+  TR.Add({ k = "m", am = a, from = lastAnchor }, true)
+  lastAnchor = a
+end
+
+-- (0.58.0) 건너뛰기 기록 (KQuestGuide.lua의 직접 건너뛰기·NpcMark·대화창 자동 건너뛰기가 부름)
+function TR.Skip(ids, why)
+  if type(ids) ~= "table" then return end
+  for _, q in ipairs(ids) do
+    q = Num(q)
+    if q then TR.Add({ k = "k", q = q, why = type(why) == "string" and why or nil }, true) end
+  end
+end
+
 function TR.Tick()
   pcall(TR.CheckGuide)
   pcall(TR.CheckPos)
+  pcall(TR.CheckAnchor)
+  pcall(TR.Snap)
 end
 
 -- 목표 진행: 퀘스트 목록이 바뀔 때 훑어서 오른 것만 기록
@@ -225,6 +266,16 @@ function TR.ScanObjectives()
   local record = objReady and TR.On()
   for q in pairs(set) do
     if type(q) == "number" then
+      -- (0.58.0) 실패: 받은 뒤 한 번만 (접속 뒤 첫 훑기는 상태만 채움)
+      if type(C_QuestLog.IsFailed) == "function" then
+        local okF, f = pcall(C_QuestLog.IsFailed, q)
+        if okF and not Secret(f) and (f == true or f == 1) then
+          if not failSeen[q] then
+            failSeen[q] = true
+            if record then TR.Add({ k = "f", q = q }, true) end
+          end
+        end
+      end
       local ok, objs = pcall(C_QuestLog.GetQuestObjectives, q)
       if ok and type(objs) == "table" and #objs > 0 then
         local c = objCache[q]
@@ -259,6 +310,7 @@ function TR.ScanObjectives()
     end
   end
   for q in pairs(objCache) do if not set[q] then objCache[q] = nil end end
+  for q in pairs(failSeen) do if not set[q] then failSeen[q] = nil end end
   objReady = true
 end
 
@@ -266,8 +318,11 @@ function TR.OnAccept(q)
   q = Num(q)
   if not q or q == 0 then return end
   local lv = UnitLevel and Num(UnitLevel("player"))
-  TR.Add({ k = "a", q = q, lv = lv, pl = TR.PlanIndex(q), g1 = FirstQuest() }, true)
+  local pl, ps = TR.PlanIndex(q), nil
+  if not pl and snapAcc and snapAcc[q] then pl, ps = snapAcc[q], 1 end   -- (0.58.0) 직전 계획에서 찾음
+  TR.Add({ k = "a", q = q, lv = lv, pl = pl, ps = ps, g1 = FirstQuest() }, true)
   objCache[q] = nil
+  failSeen[q] = nil
 end
 
 function TR.OnTurnIn(q)

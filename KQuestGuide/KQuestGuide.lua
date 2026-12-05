@@ -457,6 +457,21 @@ end
 Guide.ACCEPT_ABOVE = 8    -- 퀘스트 레벨이 내 레벨보다 이만큼 넘게 높으면 아직 수락 안내에 넣지 않음
 Guide.HARD_ABOVE = 5      -- 내 레벨보다 이만큼 이상 높으면 어려운 퀘스트(계획에서 뒤로 미루거나 보류)
 
+-- (0.58.0) 대륙 지도인지. 배·비행 중에 접속하면 GetBestMapForUnit이 대륙 지도를 줄 수 있는데,
+--   대륙에는 이 지역 퀘스트 자료가 없어 제출 단계만 남고 수락 안내가 사라집니다. 기준 지역으로 잡지 않습니다.
+Guide.CONTINENT = { [1414] = true, [1415] = true }   -- 칼림도어, 동부 왕국
+function Guide.IsContinent(m)
+  if type(m) ~= "number" then return false end
+  if Guide.CONTINENT[m] then return true end
+  if C_Map and C_Map.GetMapInfo then
+    local ok, info = pcall(C_Map.GetMapInfo, m)
+    local t = ok and type(info) == "table" and info.mapType or nil
+    local want = (Enum and Enum.UIMapType and Enum.UIMapType.Continent) or 2
+    if type(t) == "number" and not Guide.Secret(t) and t == want then return true end
+  end
+  return false
+end
+
 -- (0.38.1) 게임이 준 값이 비밀값인지. 비밀값은 비교(==)만 해도 오류가 납니다.
 function Guide.Secret(v)
   if type(issecretvalue) ~= "function" then return false end
@@ -903,7 +918,22 @@ BuildPlan = function(level, m)
   if not m then return end
   CalibrateScale(m)
   db.planSkip = db.planSkip or {}
-  local _, px, py = PlayerPos()
+  local pm, px, py = PlayerPos()
+  -- (0.58.0) 기준 지도와 다른 지도에 있으면 그 지도 좌표를 기준 지도 좌표로 쓰지 않음(LinePlan ctx 약속: 다른 지도면 nil).
+  --   기준 지도 안(동굴 같은 하위 지도 등)이면 기준 지도에서 본 내 위치를 씀(0~1 안일 때만)
+  if pm and pm ~= m then
+    px, py = nil, nil
+    if C_Map and C_Map.GetPlayerMapPosition then
+      local ok, p = pcall(C_Map.GetPlayerMapPosition, m, "player")
+      if ok and type(p) == "table" and p.GetXY then
+        local okx, x, y = pcall(p.GetXY, p)
+        if okx and type(x) == "number" and type(y) == "number" and not Guide.Secret(x) and not Guide.Secret(y)
+          and x > 0 and x < 1 and y > 0 and y < 1 then
+          px, py = x * 100, y * 100
+        end
+      end
+    end
+  end
   local plan = {}
   planDeferred = {}
   planSkippedN = 0
@@ -1320,7 +1350,14 @@ local function Compute()
   end
   curMap = m
   -- 기준 지역: 처음 한 번 현재 지역으로 잡고, 이후에는 갱신 버튼/파티 모드 시작 때만 바꾼다
-  if not anchorMap and m then anchorMap = m end
+  -- (0.58.0) 대륙 지도는 기준으로 잡지 않음. 대륙이 기준인데 지역 지도에 들어오면 그 지역으로 (파티 퀘스트 중에는 파티 기능이 정함)
+  if not anchorMap and m and not Guide.IsContinent(m) then anchorMap = m end
+  if anchorMap and m and m ~= anchorMap and Guide.IsContinent(anchorMap) and not Guide.IsContinent(m)
+    and not (KQG.PartyActive and KQG.PartyActive()) then
+    anchorMap = m
+    db.planTarget = nil
+    prevSteps = {}
+  end
   -- (0.28.0) 이동을 추천한 지역에 도착하면 그 지역을 새 기준으로 삼는다 (파티 퀘스트 중에는 파티 기능이 정함)
   if anchorMap and m and m ~= anchorMap and Guide.autoTargets[m] and db.autoAnchor ~= false
     and not (KQG.PartyActive and KQG.PartyActive()) then
@@ -2242,6 +2279,7 @@ local function SkipCurrent()
     db.skipped[id] = true
     table.insert(lastSkip, id)
   end
+  if KQG.Trace and KQG.Trace.Skip then pcall(KQG.Trace.Skip, lastSkip, "manual") end   -- (0.58.0) 진행 기록: 직접 건너뜀
   pinned = nil
   dirty = true
 end
@@ -3384,6 +3422,7 @@ npcFrame:SetScript("OnEvent", function()
   end
   if #marked > 0 then
     lastSkip = ids2   -- (0.38.1) /kqg back 으로 이번 것만 되돌림 (예전에는 비워서 되돌릴 수 없었음)
+    if KQG.Trace and KQG.Trace.Skip then pcall(KQG.Trace.Skip, ids2, "notoffered") end   -- (0.58.0) 진행 기록: NPC는 있는데 퀘스트가 없음
     Print(npcName .. "에게 [" .. table.concat(marked, ", ") .. "] 수락 항목이 없어 이번 접속 동안 건너뜁니다. (되돌리기: /kqg back)")
     pinned = nil
     dirty = true
@@ -3458,6 +3497,7 @@ KQG.SkipQuests = function(ids)
   end
   if #names > 0 then
     Print("[" .. table.concat(names, ", ") .. "] 건너뜀. (되돌리기: /kqg back)")
+    if KQG.Trace and KQG.Trace.Skip then pcall(KQG.Trace.Skip, lastSkip, "nodialog") end   -- (0.58.0) 진행 기록: 대화창이 열리지 않음
     pinned = nil
     dirty = true
   end
