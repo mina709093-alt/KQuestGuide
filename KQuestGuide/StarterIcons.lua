@@ -261,7 +261,16 @@ local function IconTip(self)
   GameTooltip:AddLine("[퀘스트 길잡이] 자료 (Questie)", 0.5, 0.5, 0.5)
   GameTooltip:Show()
 end
-local function IconLeave() if GameTooltip and GameTooltip.Hide then GameTooltip:Hide() end end
+-- (0.58.2) 이 아이콘이 띄운 툴팁만 닫습니다. 이름표는 크기를 잴 수 없는 영역이라, 닫힐 때 주인 위에 마우스가
+-- 있는지 보는 다른 애드온(DaylightUI_Tooltip)이 오류를 내지 않게 주인을 UIParent로 바꾼 뒤 닫습니다.
+local function IconLeave(self)
+  local tip = GameTooltip
+  if not (tip and tip.Hide) then return end
+  local ok, mine = pcall(function() return tip.GetOwner ~= nil and tip:GetOwner() == self end)
+  if not ok or not mine then return end
+  if tip.SetOwner then pcall(tip.SetOwner, tip, UIParent, "ANCHOR_NONE") end
+  tip:Hide()
+end
 
 local function NewIcon(h)
   local b = CreateFrame("Frame", nil, h)

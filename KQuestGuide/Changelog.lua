@@ -2,6 +2,9 @@
 if not SangsuPack or not SangsuPack.RegisterChangelog then return end
 
 SangsuPack:RegisterChangelog("KQuestGuide", {
+  { ver = "0.58.2",
+    "몬스터 이름표 옆 퀘스트 시작 아이템 아이콘에서 마우스를 뗄 때, DaylightUI 툴팁을 같이 쓰면 \"Can't measure restricted regions\" 오류가 나던 것을 고쳤습니다. 이제 이 아이콘이 띄운 툴팁만 닫습니다.",
+  },
   { ver = "0.58.1",
     "진행 고정 중인 퀘스트 목표를 그 자리에서 하고 있는데, 150야드 안에 낼 수 있는 퀘스트가 있다고 안내 첫 단계가 그 제출로 바뀌던 문제를 고쳤습니다(예: 광산 안에서 광부를 잡는데 밖에 있는 사물함 제출로 바뀜). 이제 바로 옆 제출은 지금 하는 목표보다 가까울 때만 먼저 안내합니다.",
   },
