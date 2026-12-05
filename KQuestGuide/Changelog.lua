@@ -2,6 +2,10 @@
 if not SangsuPack or not SangsuPack.RegisterChangelog then return end
 
 SangsuPack:RegisterChangelog("KQuestGuide", {
+  { ver = "0.61.0",
+    "추천 장비 창(/kqg gear)에서 전리품 도우미(LootAssist 0.16.1 이상)의 BiS 후보(칸별 3위 안)인 아이템 이름 옆에 금색 [BiS]가 붙고, 등급 표시에 마우스를 올리면 어느 갈래 몇 위인지 맨 위에 보여 줍니다.",
+    "표시만 더했습니다. 추천 순서와 길 안내는 그대로이고, 전리품 도우미가 없거나 연동을 껐으면(/kqg gear la) 예전과 같습니다. BiS 순위는 /전리품 bis 나 /전리품 목표 를 한 번 치거나 던전에 들어가면 계산됩니다.",
+  },
   { ver = "0.60.0",
     "추천 장비 창(/kqg gear)의 아이템을 Shift+클릭하면 채팅 입력창에 아이템 링크가 들어갑니다. Ctrl+클릭은 미리보기입니다.",
     "추천 장비 창의 아이템에 마우스를 올리면 그 칸에 지금 끼고 있는 장비 툴팁도 옆에 같이 보여 줍니다(반지·장신구·무기는 두 개까지).",

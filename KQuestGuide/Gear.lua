@@ -169,6 +169,18 @@ local function LAEval(api, id)
   if ok and type(r) == "table" then return r end
   return nil
 end
+-- (0.61.0) 전리품 도우미 BiS 꼬리표(표시만): LootAssistAPI.BiS가 있고 계산해 둔 순위에서 칸별 3위 안이면 { text, list }.
+--   없거나 옛 버전·db.gearLA == false·오류면 nil (지금과 같음)
+local function BisInfo(id)
+  local d = db()
+  if d and d.gearLA == false then return nil end
+  local api = rawget(_G, "LootAssistAPI")
+  if type(api) ~= "table" or type(api.BiS) ~= "function" then return nil end
+  local ok, r = pcall(api.BiS, id)
+  if ok and type(r) == "table" and type(r.text) == "string" then return r end
+  return nil
+end
+local BIS_TAG = "  |cffffd100[BiS]|r"
 -- (0.48.0) 부 특성 기준(db.gearLASpec == "S"): 전리품 도우미의 부 특성 점수 차(deltaS, LootAssist 0.10.2+)를 씁니다.
 --   부 특성을 안 골랐거나 옛 LootAssist라 deltaS가 없으면 주 특성 기준 그대로.
 local function UseSecondary()
@@ -966,7 +978,9 @@ local function RefreshGear()
       c:Show()
       c.e = e
       c.icon:SetTexture(IconOf(e.id))
-      c.name:SetText(Plain(ItemLinkOf(e.id)))
+      local bis = BisInfo(e.id) -- (0.61.0)
+      c.bis = bis
+      c.name:SetText(Plain(ItemLinkOf(e.id)) .. (bis and BIS_TAG or ""))
       local w = RoleWeights((CurrentRole()))
       local now = EquippedLink(e.loc, w)
       local slotText = SlotLabel(e.loc)
@@ -1028,6 +1042,7 @@ local function RefreshGear()
       end
     else
       c.e = nil
+      c.bis = nil
       c:Hide()
       f.empty:SetText(pendingCount > 0 and "아이템 정보를 읽는 중입니다. 잠시 뒤 저절로 다시 계산합니다."
         or "지금 착용한 장비보다 확실히 좋은 퀘스트 보상이 없습니다.\n레벨이 오르거나 퀘스트를 끝내면 다시 찾아봅니다.")
@@ -1049,7 +1064,7 @@ local function RefreshGear()
       if r then
         row.e = r
         row.icon:SetTexture(IconOf(r.id))
-        row.name:SetText(Plain(ItemLinkOf(r.id)))
+        row.name:SetText(Plain(ItemLinkOf(r.id)) .. (BisInfo(r.id) and BIS_TAG or "")) -- (0.61.0) BiS 꼬리표
         local g = GradeOf(r)
         local gc = GRADE_INK[g] or INK.off
         local right = SlotLabel(r.loc) .. "  " .. Col(gc, "●") .. " " .. g
@@ -1182,6 +1197,7 @@ local function BuildCard(f)
     local e = c.e
     if not (e and GameTooltip) then return end
     GameTooltip:SetOwner(c.grade, "ANCHOR_RIGHT")
+    if c.bis then GameTooltip:AddLine(c.bis.text, 1, 0.82, 0) end -- (0.61.0) 전리품 도우미 BiS 순위
     if e.la then
       GameTooltip:AddLine("전리품 도우미: " .. tostring(e.la.label or e.la.verdict))
       GameTooltip:AddLine(string.format("주 특성 기준 현재 장비 대비 %+.1f점", e.diff or 0), 0.8, 0.8, 0.8)
