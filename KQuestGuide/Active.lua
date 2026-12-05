@@ -15,6 +15,7 @@
 --     직접 고른 퀘스트(pick)와 호위(escort)는 예전처럼 제출까지 고정합니다.
 --   * 지금 자리에서 NEAR야드 안의 제출 단계는 고정 단계보다 앞에 둡니다(바로 옆 NPC를 두고 멀리 가지 않게). 수락은 그대로.
 --     직접 고른 단계가 맨 앞이거나 호위 중이면 하지 않습니다.
+--     (0.58.1) 고정 단계의 목표가 그 제출보다 가까우면(목표 자리에서 하는 중) 옮기지 않습니다.
 
 local K = KQG
 if type(K) ~= "table" then return end
@@ -292,9 +293,11 @@ function K.ActiveApply(steps, pinned)
   A.lastLoc = (mine[1].kind == "doing") and LocSig(mine[1]) or nil
   A.applied = true
   -- (0.58.0) 바로 옆(NEAR야드 안) 제출은 고정 단계보다 앞 (수락은 0.56.0처럼 NPC 옆을 지나가도 흔들리지 않게 그대로)
+  -- (0.58.1) 고정 단계 목표가 그 제출보다 가까우면(그 자리에서 목표를 하는 중) 옮기지 않음
   local near = {}
   if not pinG and Why() ~= "escort" then
     local keep = {}
+    local md = StepDist(mine[1])
     for _, g in ipairs(rest) do
       -- 지금 낼 수 있는 제출만 (Planner의 "받은 뒤·끝낸 뒤 제출" 예정 단계는 순서 조건이 있어 옮기지 않음)
       local ready = g.kind == "turnin" and type(g.quests) == "table" and #g.quests > 0
@@ -302,7 +305,7 @@ function K.ActiveApply(steps, pinned)
         for _, x in ipairs(g.quests) do if not Complete(x) then ready = false break end end
       end
       local d = ready and StepDist(g) or nil
-      if d and d <= A.NEAR then near[#near + 1] = g else keep[#keep + 1] = g end
+      if d and d <= A.NEAR and (not md or d < md) then near[#near + 1] = g else keep[#keep + 1] = g end
     end
     rest = keep
   end
