@@ -472,6 +472,28 @@ function Guide.IsContinent(m)
   return false
 end
 
+-- (0.63.3) 지도가 속한 대륙 (부모 지도를 따라 올라감). 모르면 nil. 점검 보고서 E5
+Guide.contCache = {}
+function Guide.ContinentOf(m)
+  if type(m) ~= "number" then return nil end
+  local c = Guide.contCache[m]
+  if c then return c end
+  local cur, found = m, false
+  for _ = 1, 6 do
+    if Guide.IsContinent(cur) then found = cur break end
+    if not (C_Map and C_Map.GetMapInfo) then break end
+    local ok, info = pcall(C_Map.GetMapInfo, cur)
+    local pm = ok and type(info) == "table" and info.parentMapID or nil
+    if type(pm) ~= "number" or Guide.Secret(pm) or pm == 0 or pm == cur then break end
+    cur = pm
+  end
+  if found then Guide.contCache[m] = found end   -- 찾은 것만 기억 (모르면 다음에 다시 봄)
+  return found or nil
+end
+-- (0.63.3) 다른 지역 선행을 하러 새로 보내는 조건: 이 지역에서 바로 받을 만한 퀘스트가 이 수 이하일 때만,
+-- 다른 대륙이면 보내지 않음(창의 "선행" 알약에서 직접 고를 수 있음). 이미 정한 목표(planTarget)는 그대로 이어 갑니다.
+Guide.EXT_FEW = 3
+
 -- (0.38.1) 게임이 준 값이 비밀값인지. 비밀값은 비교(==)만 해도 오류가 납니다.
 function Guide.Secret(v)
   if type(issecretvalue) ~= "function" then return false end
@@ -820,6 +842,15 @@ local function FindExternal(level, m)
     db.planTarget = nil
   end
   if db.planExternal == false or not m then return nil end
+  -- (0.63.3) 이 지역에 바로 받을 만한 퀘스트가 많으면 아직 다른 지역으로 보내지 않음 (점검 보고서 B-4 1085 헛걸음)
+  local here = 0
+  for _, id in ipairs(byMap[m] or {}) do
+    if Fit(Q[id][F_LVL], level) >= 0.5 and Avail(id, level) then
+      here = here + 1
+      if here > Guide.EXT_FEW then return nil end
+    end
+  end
+  local myCont = Guide.ContinentOf(m)
   local best, bch, bf
   for _, id in ipairs(byMap[m] or {}) do
     local r = Q[id]
@@ -832,7 +863,8 @@ local function FindExternal(level, m)
           local fq = Q[ch[1]]
           local fl = inLog[ch[1]] and fq[F_END] or fq[F_START]
           local fm = fl and fl[3] and UiMapOf(fl[3])
-          if fm and fm ~= m and (not bf or f > bf) then
+          local fc = myCont and Guide.ContinentOf(fm)
+          if fm and fm ~= m and not (fc and fc ~= myCont) and (not bf or f > bf) then
             best, bch, bf = id, ch, f
           end
         end
