@@ -17,6 +17,8 @@
 --   l 레벨 오름      lv
 --   (0.58.0) f 실패      q (C_QuestLog.IsFailed가 있을 때, 받은 뒤 한 번)
 --   (0.58.0) m 기준 지역  am(새 기준 지도), from(예전 기준 지도). 접속 뒤 처음 정해질 때도 남김
+--                        (0.63.0) why: "first" 처음 · "continent" 대륙에서 지역으로 · "auto" 추천 지역 도착 · "refresh" 갱신 ·
+--                        "set" 다른 기능(파티 등)이 정함
 --   (0.58.0) k 건너뜀     q, why("manual" 직접 · "nodialog" 대화창이 열리지 않음 · "notoffered" NPC는 있는데 퀘스트 없음)
 --   (0.58.0) a의 ps=1    받는 순간 다시 계산되어 수락 단계가 빠졌을 때, 직전(2초 안) 계획에서 찾은 pl
 --   위치가 있는 기록에는 모두 그때 내 위치 m·x·y가 붙습니다(읽을 수 없으면 없음).
@@ -235,10 +237,12 @@ end
 -- (0.58.0) 기준 지역이 바뀌면 기록
 function TR.CheckAnchor()
   if not TR.On() or not K.GetAnchor then return end
-  local ok, a = pcall(K.GetAnchor)
+  local ok, a, why = pcall(K.GetAnchor)
   a = ok and Num(a) or nil
   if not a or a == lastAnchor then return end
-  TR.Add({ k = "m", am = a, from = lastAnchor }, true)
+  -- (0.63.0) 바뀐 이유 why (KQuestGuide.lua Guide.anchorWhy). 이유를 모르면 남기지 않음
+  if type(why) ~= "string" then why = nil end
+  TR.Add({ k = "m", am = a, from = lastAnchor, why = why }, true)
   lastAnchor = a
 end
 

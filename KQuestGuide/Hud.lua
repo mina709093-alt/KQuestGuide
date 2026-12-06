@@ -175,6 +175,21 @@ local function Build(f, ctx)
   h.bn1 = NewFS(h, 12, true, INK.warn, IW - 10)
   h.bn2 = NewFS(h, 11, false, INK.off, IW - 10)
 
+  -- (0.63.0) 직업 퀘스트 띠 (ClassQuest.lua). 누르면 길 안내
+  h.cls = WashBtn(h, IW, 20, 11)
+  h.cls.fs:SetPoint("LEFT", h.cls, "LEFT", 6, 0)
+  h.cls.fs:SetWidth(IW - 12)
+  NoWrap(h.cls.fs)
+  h.cls.fn = function(b) if b.qid and K.Class then K.Class.Guide(b.qid) ctx.setDirty() end end
+  h.cls.tip = function(b)
+    if not (b.qid and GameTooltip and K.Class) then return end
+    GameTooltip:SetOwner(b, "ANCHOR_LEFT")
+    GameTooltip:AddLine("직업 퀘스트")
+    GameTooltip:AddLine("안내 순서와 따로 보여 줍니다. 누르면 이 퀘스트로 길 안내를 합니다.", 1, 1, 1, true)
+    GameTooltip:AddLine("미루기: /kqg 직업 보류 " .. b.qid .. "  ·  목록: /kqg 직업", 0.7, 0.7, 0.7, true)
+    GameTooltip:Show()
+  end
+
   -- 지금 할 일 카드
   h.card = h:CreateTexture(nil, "BORDER")
   h.cap = NewFS(h, 10, false, INK.off, IW - 20)
@@ -236,7 +251,7 @@ local function Build(f, ctx)
 
   -- 알약 (완료 가능 · 보류 · 선행) 과 펼친 목록
   h.pill = {}
-  for i, key in ipairs({ "ready", "def", "lock" }) do
+  for i, key in ipairs({ "ready", "def", "lock", "class" }) do   -- (0.63.0) class = 직업 퀘스트
     local p = WashBtn(h, 80, 20, 11, true)
     p.fs:SetPoint("CENTER", p, "CENTER", 0, 0)
     p.fs:SetJustifyH("CENTER")
@@ -647,6 +662,26 @@ Render = function(f, ctx)
     h.zone:Hide() h.eval:Hide() h.party:Hide() h.bn1:Hide() h.bn2:Hide() h.bnBar:Hide()
   end
 
+  -- (0.63.0) 직업 퀘스트 띠: 지금 할 일 카드 바로 위 한 줄 (ClassQuest.lua, 오류가 나도 창은 그대로)
+  local clsTop = nil
+  if not min and K.Class then
+    local okC, it = pcall(K.Class.Top)
+    if okC and it then clsTop = it end
+  end
+  if clsTop then
+    local CI = K.Class.INK
+    local okW, wt = pcall(K.Class.Where, clsTop)
+    h.cls.qid = clsTop.id
+    h.cls.fs:SetText(Col(CI, "직업") .. "  " .. ctx.qname(clsTop.id) .. Col(INK.off, "  " .. (K.Class.LABEL[clsTop.state] or "")
+      .. ((okW and wt and clsTop.state ~= "ready" and clsTop.state ~= "doing") and (" · " .. wt) or "")))
+    SetWash(h.cls, CI, 0.10, 0.20)
+    At(h.cls, h, PAD, y)
+    y = y - 20 - 6
+  else
+    h.cls.qid = nil
+    h.cls:Hide()
+  end
+
   -- 지금 할 일 카드
   local top = y
   local ix = PAD + 10
@@ -760,7 +795,7 @@ Render = function(f, ctx)
   if nn == 0 then h.ncap:Hide() else y = y - 8 end
 
   -- 알약과 펼친 목록
-  local lists = { ready = {}, def = {}, lock = {} }
+  local lists = { ready = {}, def = {}, lock = {}, class = {} }
   if not min then
     local okR, groups = false, nil
     if K.ReadyList then okR, groups = pcall(K.ReadyList) end
@@ -785,8 +820,24 @@ Render = function(f, ctx)
       lists.lock[#lists.lock + 1] = { ctx.qname(L.quest) .. Col(INK.off, "  먼저 " .. ctx.qname(L.first)),
         function() ctx.goPrereq(L) end }
     end
+    -- (0.63.0) 직업 퀘스트 (건너뛴 것은 /kqg 직업 목록에만)
+    if K.Class then
+      local okL, cl = pcall(K.Class.List)
+      if okL and type(cl) == "table" then
+        for _, it in ipairs(cl) do
+          if it.state ~= "skip" then
+            local qid = it.id
+            local okW, wt = pcall(K.Class.Where, it)
+            lists.class[#lists.class + 1] = { ctx.qname(qid) .. Col(INK.off, "  " .. (K.Class.LABEL[it.state] or "")
+              .. ((okW and wt and it.state ~= "ready" and it.state ~= "doing") and (" · " .. wt) or "")),
+              function() K.Class.Guide(qid) end }
+          end
+        end
+      end
+    end
   end
-  local PILL = { ready = { "완료 가능", INK.good }, def = { "보류", INK.warn }, lock = { "선행", INK.blue } }
+  local PILL = { ready = { "완료 가능", INK.good }, def = { "보류", INK.warn }, lock = { "선행", INK.blue },
+    class = { "직업", (K.Class and K.Class.INK) or INK.warn } }
   local px, anyPill = PAD, false
   if h.open and #lists[h.open] == 0 then h.open = nil end
   for _, p in ipairs(h.pill) do
@@ -795,10 +846,13 @@ Render = function(f, ctx)
       local def = PILL[p.key]
       local on = (h.open == p.key)
       p.fs:SetText(Col(def[2], def[1]) .. "  " .. n .. (on and "  ▲" or ""))
-      p:SetWidth(TextW(p.fs, 70) + 20)
+      local pw = TextW(p.fs, 70) + 20
+      p:SetWidth(pw)
       SetWash(p, on and def[2] or { 1, 1, 1 }, on and 0.18 or 0.05, on and 0.26 or 0.10)
+      -- (0.63.0) 알약이 넷이 되어 창 너비를 넘으면 다음 줄로
+      if anyPill and px + pw > PAD + IW then px = PAD y = y - 20 - 4 end
       At(p, h, px, y)
-      px = px + (TextW(p.fs, 70) + 20) + 6
+      px = px + pw + 6
       anyPill = true
     else
       p:Hide()

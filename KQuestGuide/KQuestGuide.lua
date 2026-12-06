@@ -1351,10 +1351,11 @@ local function Compute()
   curMap = m
   -- 기준 지역: 처음 한 번 현재 지역으로 잡고, 이후에는 갱신 버튼/파티 모드 시작 때만 바꾼다
   -- (0.58.0) 대륙 지도는 기준으로 잡지 않음. 대륙이 기준인데 지역 지도에 들어오면 그 지역으로 (파티 퀘스트 중에는 파티 기능이 정함)
-  if not anchorMap and m and not Guide.IsContinent(m) then anchorMap = m end
+  if not anchorMap and m and not Guide.IsContinent(m) then anchorMap = m; Guide.anchorWhy = "first" end
   if anchorMap and m and m ~= anchorMap and Guide.IsContinent(anchorMap) and not Guide.IsContinent(m)
     and not (KQG.PartyActive and KQG.PartyActive()) then
     anchorMap = m
+    Guide.anchorWhy = "continent"   -- (0.63.0) 진행 기록 m 줄의 why
     db.planTarget = nil
     prevSteps = {}
   end
@@ -1362,6 +1363,7 @@ local function Compute()
   if anchorMap and m and m ~= anchorMap and Guide.autoTargets[m] and db.autoAnchor ~= false
     and not (KQG.PartyActive and KQG.PartyActive()) then
     anchorMap = m
+    Guide.anchorWhy = "auto"
     Guide.autoTargets = {}
     db.planTarget = nil
     prevSteps = {}
@@ -2299,7 +2301,7 @@ end
 
 -- 지금 있는 위치 기준으로 퀘스트 안내를 처음부터 다시 계산한다 (지역을 옮겼을 때 사용)
 local function RefreshQuests()
-  do local cm = PlayerPos() if cm then anchorMap = cm end end
+  do local cm = PlayerPos() if cm then anchorMap = cm; Guide.anchorWhy = "refresh" end end
   if KQG.PartyReanchor then pcall(KQG.PartyReanchor) end
   db.planTarget = nil
   prevSteps = {}
@@ -3411,7 +3413,10 @@ npcFrame:SetScript("OnEvent", function()
       for _, id in ipairs(g.quests) do
         -- 회색 퀘스트는 게임 설정(낮은 레벨 퀘스트 표시)에 따라 대화창에 안 나올 수 있어 건너뛰지 않음
         local gray = Q[id] and IsGrayLevel(Q[id][F_LVL], level)
-        if not gray and not inLog[id] and not db.skipped[id] and not KQG.autoSkip[id] and not Guide.Offered(id, titles, ids) then
+        -- (0.63.0) 선행이 아직 안 끝난 퀘스트도 건너뛰지 않음: 같은 NPC에게 선행을 먼저 제출하면 그때 나옵니다
+        --          (예전에는 제출 직전에 대화창을 열면 다음 퀘스트가 이번 접속 동안 빠졌음, 점검 보고서 B-5 92749)
+        local waitPre = Q[id] and #PrereqUnmet(Q[id]) > 0
+        if not gray and not waitPre and not inLog[id] and not db.skipped[id] and not KQG.autoSkip[id] and not Guide.Offered(id, titles, ids) then
           -- (0.57.1) 저장하지 않고 이번 접속 동안만 (KQGDB는 계정 공통이라 다른 캐릭터에서도 영구히 빠졌음)
           KQG.autoSkip[id] = true
           marked[#marked + 1] = QName(id)
@@ -3508,15 +3513,15 @@ KQG.StepsRaw = function() return steps end
 KQG.ActionText = ActionText
 KQG.ChainBadge = ChainBadge
 KQG.NextChain = NextChain   -- (0.35.3) 완료 가능 목록의 [연계] 표시
-KQG.SetAnchor = function(map)
-  if map then anchorMap = map end
+KQG.SetAnchor = function(map, why)
+  if map then anchorMap = map; Guide.anchorWhy = (type(why) == "string") and why or "set" end
   db.planTarget = nil
   prevSteps = {}
   spfKey, lastWpKey = nil, nil
   spfNext = 0
   dirty = true
 end
-KQG.GetAnchor = function() return anchorMap end
+KQG.GetAnchor = function() return anchorMap, Guide.anchorWhy end   -- (0.63.0) 바뀐 이유도 돌려줌
 KQG.GuideSet = function(off)
   db.guideOff = off and true or false
   if not db.guideOff then spfKey, lastWpKey = nil, nil spfNext = 0 end
@@ -3708,6 +3713,8 @@ SlashCmdList["KQG"] = function(msg)
       .. (Guide.computeMs and string.format(" / 계산 %.1fms", Guide.computeMs) or ""))
     if KQG.ActiveDebug then pcall(KQG.ActiveDebug) end
     if KQG.FlowDebug then pcall(KQG.FlowDebug) end
+  elseif KQG.ClassCommand and KQG.ClassCommand(msg) then
+    -- (0.63.0) /kqg 직업 [번호·보류 번호·되돌리기] (ClassQuest.lua)
   elseif KQG.ActiveCommand and KQG.ActiveCommand(msg) then
     -- (0.56.0) /kqg 고정 · 고정 해제 (Active.lua)
   elseif KQG.FlowCommand and KQG.FlowCommand(msg) then

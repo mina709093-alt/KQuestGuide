@@ -3,7 +3,7 @@
 ## Title-koKR: 퀘스트 길잡이
 ## Notes: Korean quest guide: shows next quests to accept/turn in near you, with an arrow
 ## Notes-koKR: 지금 지역에서 받을 퀘스트와 제출할 퀘스트를 가까운 순서로 안내합니다
-## Version: 0.62.1
+## Version: 0.63.0
 ## Category: 상수팩
 ## OptionalDeps: ShortestPathForever, DaylightUI, LootAssist
 ## SavedVariables: KQGDB, SangsuPackDB
@@ -16,6 +16,7 @@ Data.lua
 DataForever.lua
 BreadcrumbData.lua
 BlockData.lua
+DataFix.lua
 Rewards.lua
 RewardsForever.lua
 Objectives.lua
@@ -25,6 +26,7 @@ Planner.lua
 ObjState.lua
 Active.lua
 Hud.lua
+ClassQuest.lua
 Gear.lua
 Party.lua
 QuestItemData.lua
