@@ -247,8 +247,88 @@ function TR.CheckAnchor()
 end
 
 -- (0.58.0) 건너뛰기 기록 (KQuestGuide.lua의 직접 건너뛰기·NpcMark·대화창 자동 건너뛰기가 부름)
+-- (0.63.2) 저장되는 건너뛰기(직접 manual·대화창 안 열림 nodialog)는 동선기록을 꺼도 이유를 남깁니다:
+--   KQGDB.skipInfo[번호] = { t = 시각, why = 이유, by = "이름-서버", lv = 레벨 } (없으면 만듦, /kqg back·reset 때 지움)
+--   대화창에 없어 자동으로 건너뛴 것(notoffered)은 이번 접속 동안만이라 k 줄로만 남깁니다.
+-- (0.63.2) 수행 불가 반복(점검 보고서 E9): 대화창에 없어 자동으로 건너뛴 것(notoffered)을 캐릭터별로 셉니다.
+--   KQGDB.notOffered["이름-서버"][번호] = { n = 횟수, lv = 그때 레벨 } (없으면 만듦). 같은 레벨에서 2번 이상이면
+--   다음 접속 때부터 처음부터 건너뜀(KQG.autoSkip, 저장 안 함)으로 둡니다. 레벨이 바뀌면 기록을 지우고 다시 봅니다.
+local NOTOFF_MAX = 2
+local function NotOffStore()
+  local d = K.DB and K.DB()
+  if type(d) ~= "table" then return nil end
+  if type(d.notOffered) ~= "table" then d.notOffered = {} end
+  local key = CharKey()
+  if type(d.notOffered[key]) ~= "table" then d.notOffered[key] = {} end
+  return d.notOffered[key]
+end
+
+local function CountNotOffered(ids)
+  local c = NotOffStore()
+  if not c then return end
+  local lv = UnitLevel and Num(UnitLevel("player"))
+  for _, q in ipairs(ids) do
+    q = Num(q)
+    if q then
+      local rec = c[q]
+      if type(rec) == "table" and rec.lv == lv then rec.n = (Num(rec.n) or 0) + 1
+      else c[q] = { n = 1, lv = lv } end
+    end
+  end
+end
+
+-- 접속 때: 같은 레벨에서 반복된 것은 처음부터 건너뜀, 레벨이 바뀐 기록은 지움 (채팅 알림 없음)
+function TR.ApplyNotOffered()
+  local c = NotOffStore()
+  if not c then return end
+  local lv = UnitLevel and Num(UnitLevel("player"))
+  K.autoSkip = K.autoSkip or {}
+  local any = false
+  for q, rec in pairs(c) do
+    if type(rec) ~= "table" or rec.lv ~= lv or (K.IsDone and K.IsDone(q)) then
+      c[q] = nil
+    elseif (Num(rec.n) or 0) >= NOTOFF_MAX then
+      K.autoSkip[q] = true
+      any = true
+    end
+  end
+  if any and K.MarkDirty then K.MarkDirty() end
+end
+
+-- /kqg back·reset: 이유·반복 기록도 지움 (ids가 "all"이면 모두)
+function TR.ForgetSkip(ids)
+  local d = K.DB and K.DB()
+  if type(d) ~= "table" then return end
+  if ids == "all" then
+    if type(d.skipInfo) == "table" then d.skipInfo = {} end
+    if type(d.notOffered) == "table" then d.notOffered[CharKey()] = {} end
+    return
+  end
+  if type(ids) ~= "table" then return end
+  local c = type(d.notOffered) == "table" and d.notOffered[CharKey()]
+  for _, q in ipairs(ids) do
+    if type(d.skipInfo) == "table" then d.skipInfo[q] = nil end
+    if type(c) == "table" then c[q] = nil end
+  end
+end
+
+local function SkipInfo(ids, why)
+  if why == "notoffered" then CountNotOffered(ids) return end
+  if why ~= "manual" and why ~= "nodialog" then return end
+  local d = K.DB and K.DB()
+  if type(d) ~= "table" then return end
+  if type(d.skipInfo) ~= "table" then d.skipInfo = {} end
+  local okT, t = pcall(function() return time and time() end)
+  local lv = UnitLevel and Num(UnitLevel("player"))
+  for _, q in ipairs(ids) do
+    q = Num(q)
+    if q then d.skipInfo[q] = { t = okT and Num(t) or nil, why = why, by = CharKey(), lv = lv } end
+  end
+end
+
 function TR.Skip(ids, why)
   if type(ids) ~= "table" then return end
+  pcall(SkipInfo, ids, why)
   for _, q in ipairs(ids) do
     q = Num(q)
     if q then TR.Add({ k = "k", q = q, why = type(why) == "string" and why or nil }, true) end
@@ -411,6 +491,7 @@ ev:SetScript("OnEvent", function(_, e, a1, a2)
       local v = fn and fn("KQuestGuide", "Version")
       TR.Add({ k = "s", lv = UnitLevel and Num(UnitLevel("player")), v = type(v) == "string" and v or nil }, true)
     end)
+    pcall(TR.ApplyNotOffered)   -- (0.63.2) 수행 불가 반복
     if C_Timer and C_Timer.After then
       C_Timer.After(3, function() pcall(TR.ScanObjectives) end)
     end

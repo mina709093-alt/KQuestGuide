@@ -2295,6 +2295,7 @@ local function UndoSkip()
     db.skipped[id] = nil
     if KQG.autoSkip then KQG.autoSkip[id] = nil end   -- (0.57.1)
   end
+  if KQG.Trace and KQG.Trace.ForgetSkip then pcall(KQG.Trace.ForgetSkip, lastSkip) end   -- (0.63.2) 이유·반복 기록도 지움
   lastSkip = {}
   dirty = true
 end
@@ -3655,6 +3656,7 @@ SlashCmdList["KQG"] = function(msg)
   elseif msg == "reset" then
     db.skipped = {}
     KQG.autoSkip = {}   -- (0.57.1)
+    if KQG.Trace and KQG.Trace.ForgetSkip then pcall(KQG.Trace.ForgetSkip, "all") end   -- (0.63.2)
     pinned = nil
     dirty = true
     Print("건너뛴 퀘스트를 모두 되돌렸습니다.")
