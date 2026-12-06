@@ -2,6 +2,9 @@
 if not SangsuPack or not SangsuPack.RegisterChangelog then return end
 
 SangsuPack:RegisterChangelog("KQuestGuide", {
+  { ver = "0.62.1",
+    "12월 6일 취합 데이터 반영: 퀘스트 90→217, 제출 위치 +14, 목표 위치 +158",
+  },
   { ver = "0.62.0",
     "퀘스트 진행 요약을 데이터 받는 사람(상수)에게 보냅니다. 퀘스트를 끝내거나 포기·건너뛸 때 퀘스트 번호·걸린 시간·레벨·안내 순서만 한 줄로 보내고, 이동 경로는 보내지 않습니다. 길잡이 개선에 씁니다.",
     "같은 파티나 길드에 받는 사람이 있을 때만 나가고, 안내·자동 수락은 그대로입니다. /kqg 동선기록 공유 로 상태를 보고, /kqg 동선기록 공유 끄기 로 끕니다.",
