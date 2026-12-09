@@ -1656,6 +1656,34 @@ KQG.DungeonCommand = function(arg)
   else Toggle() end
 end
 KQG.DungeonEvaluate = Evaluate
+-- (0.64.0) 비서용 읽기 전용 목록: 지금 레벨에 가기 좋은(good)·곧 갈(soon) 던전, 던전 창 왼쪽 목록과 같은 판정(Fit)·순서
+--   { key, name, fit("good"|"soon"), fitText, rec(권장 레벨), lv = { 입장, 권장, 최고 } 복사본, done, total, ready(true/false), readyText }
+--   공격대·개방 예정·모두 완료·레벨 지남·받을 퀘스트 없음은 뺍니다. 창·저장 자료는 건드리지 않습니다.
+KQG.DungeonFitList = function(level)
+  level = tonumber(level) or UnitLevel("player") or 1
+  local out = {}
+  for i, d in ipairs(DD) do
+    if not d.raid and not d.up then
+      local cls, rec, dn, tt = Fit(d, level)
+      if cls == "good" or cls == "soon" then
+        local rows = BuildRows(d)
+        local ready, rtext = ReadyText(Readiness(d, rows, level))
+        local lv
+        if type(d.lv) == "table" then lv = { d.lv[1], d.lv[2], d.lv[3] } end
+        out[#out + 1] = { key = d.key, name = DName(d), fit = cls, fitText = FitText(d, cls, rec, tt), rec = rec, lv = lv,
+          done = dn, total = tt, ready = ready, readyText = rtext, i = i }
+      end
+    end
+  end
+  table.sort(out, function(a, b)
+    if a.fit ~= b.fit then return a.fit == "good" end
+    local la, lb = (a.lv and a.lv[1]) or 0, (b.lv and b.lv[1]) or 0
+    if la ~= lb then return la < lb end
+    return a.i < b.i
+  end)
+  for _, it in ipairs(out) do it.i = nil end
+  return out
+end
 -- 이 지역 번호가 던전(공격대 제외)인지 (Cleanup.lua에서 씀)
 local dungeonSet
 KQG.IsDungeonZone = function(area)

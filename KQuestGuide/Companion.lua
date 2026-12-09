@@ -3,6 +3,8 @@
 --   · 코어가 없으면 아무것도 하지 않습니다. 길잡이는 지금처럼 혼자 동작합니다.
 --   · 코어가 있으면: 모듈 "KQuestGuide"(주축, 끌 수 없음 toggle = false), /비서 상태 줄(지금 안내 단계),
 --     읽기 전용 서비스 "Quest"(지금 단계·다음 단계 복사본, 퀘스트 이름)
+--   · (0.64.0) Quest 서비스에 ClassQuests·Recommended·Dungeons(직업 퀘스트·추천 퀘스트·지금 레벨 던전 복사본)를 추가만 함.
+--     길잡이 창들의 판정을 읽기만 하고, 부를 때만 계산(10초 기억). 서비스 version은 1 그대로
 --   · 안내 흐름(Compute·단계·화살표·SPF·자동 수락)은 바꾸지 않습니다. KQG.Steps()의 결과를 읽기만 합니다.
 --   · 끄기는 아직 지원하지 않습니다(길잡이 전체를 쉬게 하는 일은 따로 단계로). 그래서 코어 설정 창에 [항상]으로 보입니다.
 --   · 코어는 PLAYER_LOGIN 때 찾습니다. 코어가 OptionalDeps로 KQuestGuide를 두고 있어서 반대 방향 OptionalDeps는 넣지 않습니다.
@@ -92,6 +94,86 @@ function Service.Steps(n)
   return out
 end
 function Service.Name(id) return qname(id) end
+
+-- (0.64.0) 숨은 퀘스트·직업 퀘스트·지금 레벨 던전 (상황 비서 [숨은 퀘스트] 화면이 읽음)
+--   길잡이 창들과 같은 판정을 읽기만 하고 복사본을 돌려줍니다. 비밀값은 버림. 계산이 무거워 10초 동안 기억합니다.
+local MAX_LIST, KEEP_SEC = 20, 10
+local memo = {}
+local function now() return (GetTime and GetTime()) or 0 end
+local function remember(key, fn)
+  local m = memo[key]
+  local t = now()
+  if m and (t - m.at) < KEEP_SEC then return m.list end
+  local ok, list = pcall(fn)
+  if not ok or type(list) ~= "table" then list = {} end
+  memo[key] = { at = t, list = list }
+  return list
+end
+local function copy(v)
+  if type(v) ~= "table" then return v end
+  local o = {}
+  for k, x in pairs(v) do o[k] = copy(x) end
+  return o
+end
+local function head(list, n)
+  n = math.min(tonumber(n) or 5, MAX_LIST)
+  local out = {}
+  for i = 1, math.min(n, #list) do out[i] = copy(list[i]) end
+  return out, #list
+end
+
+-- 직업 퀘스트: { id, name, state, where, min }. 건너뜀(skip)·보류(hold)는 사용자가 고른 것이라 뺌
+local CLASS_STATE = { ready = true, go = true, check = true, doing = true, pre = true, soon = true }
+local function classList()
+  local CQ = K.Class
+  if type(CQ) ~= "table" or not CQ.List then return {} end
+  local out = {}
+  for _, it in ipairs(CQ.List() or {}) do
+    if type(it) == "table" and CLASS_STATE[it.state] and num(it.id) then
+      local where
+      if CQ.Where then
+        local ok, w = pcall(CQ.Where, it)
+        where = ok and plain(w) or nil
+      end
+      out[#out + 1] = { id = it.id, name = qname(it.id), state = it.state, where = where, min = num(it.min) }
+    end
+  end
+  return out
+end
+-- 추천(숨은) 퀘스트: KQG.RecommendEntries 복사본 그대로(제목 비밀값은 버림)
+local function recommendList()
+  if not K.RecommendEntries then return {} end
+  local out = {}
+  for _, e in ipairs(K.RecommendEntries() or {}) do
+    if type(e) == "table" then
+      local tags = {}
+      for _, g in ipairs(e.tags or {}) do tags[#tags + 1] = plain(g) end
+      out[#out + 1] = { key = plain(e.key), cat = plain(e.cat), catName = plain(e.catName), title = plain(e.title),
+        why = plain(e.why), tags = tags, state = plain(e.state), doneN = num(e.doneN), total = num(e.total),
+        quest = num(e.quest), minL = num(e.minL), recL = num(e.recL), reward = plain(e.reward) }
+    end
+  end
+  return out
+end
+-- 지금 레벨 던전: KQG.DungeonFitList 복사본
+local function dungeonList()
+  if not K.DungeonFitList then return {} end
+  local out = {}
+  for _, d in ipairs(K.DungeonFitList() or {}) do
+    if type(d) == "table" then
+      local lv
+      if type(d.lv) == "table" then lv = { num(d.lv[1]), num(d.lv[2]), num(d.lv[3]) } end
+      out[#out + 1] = { key = plain(d.key), name = plain(d.name), fit = plain(d.fit), fitText = plain(d.fitText),
+        rec = num(d.rec), lv = lv, done = num(d.done), total = num(d.total), ready = d.ready == true, readyText = plain(d.readyText) }
+    end
+  end
+  return out
+end
+
+-- 목록 앞 n개(기본 5, 최대 20)와 전체 개수
+function Service.ClassQuests(n) return head(remember("class", classList), n) end
+function Service.Recommended(n) return head(remember("rec", recommendList), n) end
+function Service.Dungeons(n) return head(remember("dungeon", dungeonList), n) end
 
 -- /비서 상태 줄: "퀘스트 길잡이 0.59.0: 수락 · 이름 외 1개 (NPC, 지역)"
 local function version()

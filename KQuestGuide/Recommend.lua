@@ -821,6 +821,30 @@ local function Toggle()
 end
 KQG.RecommendToggle = function() local ok, err = pcall(Toggle) if not ok then Print("추천 퀘스트 창 오류: " .. tostring(err)) end end
 
+-- (0.64.0) 비서용 읽기 전용 목록: 지금 캐릭터에게 보이고 아직 끝나지 않은 추천 항목의 복사본 (자료 순서)
+--   { key, cat, catName, title, why, tags = {}, state("progress" "none" "unknown"), doneN, total, quest(지금 단계 퀘스트), minL, recL, reward }
+--   창과 같은 판정(EntryOK·EntryState)을 읽기만 합니다. 창·저장 자료는 건드리지 않습니다.
+KQG.RecommendEntries = function()
+  local out = {}
+  for _, e in ipairs(D and D.list or {}) do
+    if EntryOK(e) then
+      local st, doneN, total, cur = EntryState(e)
+      if st ~= "done" and st ~= "owned" then
+        local minL, recL = EntryLevels(e)
+        local tags = {}
+        for _, g in ipairs(e.tags or {}) do tags[#tags + 1] = g end
+        local step = e.steps[cur or 1]
+        local _, qid = StepState(step)
+        out[#out + 1] = {
+          key = e.key, cat = e.cat, catName = CAT_NAME[e.cat], title = EntryTitle(e), why = e.why, tags = tags,
+          state = st, doneN = doneN, total = total, quest = qid, minL = minL, recL = recL, reward = RewardShort(e),
+        }
+      end
+    end
+  end
+  return out
+end
+
 -- 퀘스트 로그·완료·가방이 바뀌면 열려 있는 창을 0.5초 뒤 한 번 다시 그림
 local ev = CreateFrame("Frame")
 local dueAt = nil
