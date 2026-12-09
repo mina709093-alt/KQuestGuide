@@ -1825,6 +1825,27 @@ local function SetWaypoint(g)
   end)
 end
 
+-- (0.65.0) 특별 안내(SetForced)가 꽂은 게임 지도 핀(추적 핀)을 특별 안내가 끝나면 지웁니다.
+--   예전에는 핀이 남아서, SPF가 추적 핀을 따라 이전 목적지로 계속 안내했습니다(여정을 지워도 다시 생김).
+--   그 사이 사용자나 다른 애드온이 핀을 다른 곳에 꽂았으면(위치가 다르면) 건드리지 않습니다.
+function Guide.ClearForcedWp()
+  local w = Guide.forcedWp
+  Guide.forcedWp = nil
+  lastWpKey = nil
+  if not (w and C_Map and C_Map.ClearUserWaypoint and C_Map.GetUserWaypoint) then return end
+  do
+    local ok, same = pcall(function()
+      local pt = C_Map.GetUserWaypoint()
+      if not pt then return nil end
+      local px, py
+      if pt.position and pt.position.GetXY then px, py = pt.position:GetXY() else px, py = pt.x, pt.y end
+      return pt.uiMapID == w[1] and math.abs(px - w[2]) < 0.002 and math.abs(py - w[3]) < 0.002
+    end)
+    -- 위치가 같다고 확인된 때만 지움(핀이 없거나, 읽기·비교 실패(비밀값 등)면 남의 핀일 수 있어 그대로 둠)
+    if ok and same == true then pcall(C_Map.ClearUserWaypoint) end
+  end
+end
+
 local function BuildArrow()
   local a = CreateFrame("Frame", "KQGArrow", UIParent)
   a:SetWidth(56)
@@ -1926,6 +1947,17 @@ local function UpdateArrow()
       if not (inLog[id] or DoneC(id)) then all = false break end
     end
     if all then forced = nil end
+  elseif forced and forced.kind == "turnin" and forced.quests and forced.quests[1] then
+    -- (0.65.0) 제출하러 가는 지정 목적지(던전 퀘스트 제출·경로 안내 제출 등)는 그 퀘스트를 모두 제출했으면 풉니다.
+    local all = true
+    for _, id in ipairs(forced.quests) do
+      if not DoneC(id) then all = false break end
+    end
+    if all then forced = nil end
+  end
+  if Guide.forcedWp and not (forced and forced.map == Guide.forcedWp[1]
+      and forced.loc and forced.loc[4] / 100 == Guide.forcedWp[2] and forced.loc[5] / 100 == Guide.forcedWp[3]) then
+    Guide.ClearForcedWp()
   end
   local g = forced or steps[1]
   -- (0.38.1) 좌표 없는 목적지(인스턴스 안 -1, 파티원이 보낸 예전 단계 등)는 화살표·SPF·핀을 걸지 않음
@@ -3518,10 +3550,30 @@ KQG.QName = function(id) return QName(id) end
 KQG.SetForced = function(g)
   forced = g
   if g and db.guideOff then db.guideOff = false spfKey, lastWpKey = nil, nil spfNext = 0 pcall(Refresh) end
-  if g and not db.guideOff then SetWaypoint(g) end
+  if Guide.forcedWp then Guide.ClearForcedWp() end
+  -- (0.65.0) SPF를 쓰면 게임 지도 핀을 꽂지 않음(평소 단계와 같음). SPF는 추적 핀을 따라 자기 여정을 만들어서,
+  --   그 여정은 길잡이 것이 아니라 [안내 취소] 뒤에도 남고 길잡이가 덮어쓰지도 못했습니다.
+  if g and not db.guideOff and not (SPFApi() and db.spf ~= false) then
+    SetWaypoint(g)
+    if db.waypoint ~= false and g.map and g.loc and type(g.loc[4]) == "number" and type(g.loc[5]) == "number" then
+      Guide.forcedWp = { g.map, g.loc[4] / 100, g.loc[5] / 100 }
+    end
+  end
   pcall(UpdateArrow)
 end
 KQG.GetForced = function() return forced end
+-- (0.65.0) 특별 안내 취소 (ForcedBar.lua [안내 취소]): 특별 안내만 지우고 평소 동선 안내로 돌아감.
+--   경로 안내(Route.lua)였으면 그쪽 정리(시작 때 켠 평소 안내를 원래대로)도 같이. 단계 계산(Compute)은 건드리지 않음
+KQG.CancelForced = function()
+  if not forced then return false end
+  if KQG.RouteCancel then pcall(KQG.RouteCancel) end
+  forced = nil
+  spfKey, lastWpKey = nil, nil
+  spfNext = 0
+  dirty = true
+  pcall(UpdateArrow)
+  return true
+end
 -- 퀘스트를 건너뛰기 목록에 넣기 (NPC가 퀘스트를 주지 않을 때). 되돌리기: /kqg back
 KQG.SkipQuests = function(ids)
   local names = {}

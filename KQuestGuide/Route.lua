@@ -315,6 +315,9 @@ local function EndRoute(reason)
   if reason then Print(reason .. ": " .. Title(r.q)) end
 end
 
+-- (0.65.0) [안내 취소](ForcedBar.lua → KQG.CancelForced)가 부름: 경로 안내 상태를 정리(채팅 없음)
+K.RouteCancel = function() EndRoute(nil) end
+
 -- 공통 경로 안내 함수
 K.RouteQuest = function(q)
   if type(q) ~= "number" or Secret(q) or q <= 0 then return false end

@@ -78,6 +78,30 @@ local function Copy(t)
   return o
 end
 
+-- (0.65.0) 바로 옆(P.NEAR야드 안)의 수락·제출은 먼저: 전체 거리로는 "나중에 돌아올 때 들르기"가 조금 짧아도,
+--   눈앞의 NPC를 두고 멀리 갔다 오는 것은 사람에게 시간 낭비로 보입니다(늘어나는 거리는 많아야 2 × P.NEAR).
+--   순서 조건(Valid: 수락 → 목표 → 제출)을 어기면 옮기지 않습니다. 목표 지점(doing)은 옮기지 않습니다.
+P.NEAR = 60
+function P.NearFirst(order, D)
+  local first = order[1]
+  if not first then return order end
+  local f0 = D(0, first)
+  local best, bd
+  for i = 2, #order do
+    local n = order[i]
+    if n.kind == "accept" or n.kind == "turnin" then
+      local d = D(0, n)
+      if d <= P.NEAR and d + P.NEAR < f0 and (not bd or d < bd) then
+        local try = Copy(order)
+        table.remove(try, i)
+        table.insert(try, 1, n)
+        if Valid(try) then best, bd = try, d end
+      end
+    end
+  end
+  return best or order
+end
+
 -- 지점 옮기기(연속 1~3개, 뒤집어 넣기 포함)와 구간 뒤집기로 거리를 줄임. 순서 조건을 어기면 버림
 local function Improve(order, D, maxPass)
   local n = #order
@@ -406,7 +430,8 @@ function K.LinePlan(ctx)
     fresh = Improve(greedy, D, passes)
     if stray then how = "stray" end
   end
-  local final = fresh
+  local final = P.NearFirst(fresh, D)
+  if final ~= fresh then how = how .. "+near" end
   local keys = {}
   for i, n in ipairs(final) do keys[i] = n.key end
   P.last = { m = m, order = keys }
