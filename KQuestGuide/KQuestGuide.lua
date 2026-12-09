@@ -2129,6 +2129,10 @@ local function Refresh()
     local pn = KQG.PartyNote()
     if pn then ct = ct .. "\n" .. pn end
   end
+  if KQG.XPNote then   -- (0.66.0) 시간당 경험치·다음 레벨까지 (Journal.lua)
+    local okX, xn = pcall(KQG.XPNote)
+    if okX and type(xn) == "string" then ct = ct .. "\n" .. xn end
+  end
   frame.zone:SetText(locText .. "\n" .. ct)
   if levelZone then
     frame.banner:SetText("|cfff2b851[지역 이동 추천]|r\n현재 지역의 적정 레벨 퀘스트가 부족합니다.\n" .. MapName(levelZone) .. "(으)로 이동하면 더 효율적인 레벨업이 가능합니다.")

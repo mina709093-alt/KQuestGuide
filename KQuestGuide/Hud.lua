@@ -170,6 +170,7 @@ local function Build(f, ctx)
   h.zone = NoWrap(NewFS(h, 12, false, INK.label, 150))
   h.eval = NoWrap(NewFS(h, 11, false, INK.off, IW - 150, "RIGHT"))
   h.party = NewFS(h, 11, false, INK.off, IW)
+  h.xp = NoWrap(NewFS(h, 11, false, INK.off, IW))   -- (0.66.0) 시간당 경험치·다음 레벨까지 (Journal.lua)
   h.bnBar = h:CreateTexture(nil, "ARTWORK")
   h.bnBar:SetWidth(2)
   h.bn1 = NewFS(h, 12, true, INK.warn, IW - 10)
@@ -633,6 +634,14 @@ Render = function(f, ctx)
     else
       h.party:Hide()
     end
+    local okX, xn = pcall(function() return K.XPNote and K.XPNote() end)
+    if okX and type(xn) == "string" then
+      h.xp:SetText(xn)
+      At(h.xp, h, PAD, y)
+      y = y - 16
+    else
+      h.xp:Hide()
+    end
     local lz, lv = ctx.levelZone(), ev.level
     local t1, t2
     if lz then
@@ -659,7 +668,7 @@ Render = function(f, ctx)
       h.bn1:Hide() h.bn2:Hide() h.bnBar:Hide()
     end
   else
-    h.zone:Hide() h.eval:Hide() h.party:Hide() h.bn1:Hide() h.bn2:Hide() h.bnBar:Hide()
+    h.zone:Hide() h.eval:Hide() h.party:Hide() h.xp:Hide() h.bn1:Hide() h.bn2:Hide() h.bnBar:Hide()
   end
 
   -- (0.63.0) 직업 퀘스트 띠: 지금 할 일 카드 바로 위 한 줄 (ClassQuest.lua, 오류가 나도 창은 그대로)

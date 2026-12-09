@@ -9,6 +9,10 @@ local MAX_KEEP = 60
 
 local J            -- 이 캐릭터의 기록 { levels = { [레벨] = 구간 }, cur = 레벨 }
 local lastXP, lastMax, lastTick
+-- (0.66.0) 최근 속도: 이번 접속의 분 단위 경험치 (저장하지 않음). 최근 30분, 접속 5분 이상이면 씀
+local RECENT_SECS, RECENT_MIN = 1800, 300
+local recent = {}   -- [분 번호] = 그 분에 얻은 경험치
+local sessionStart
 
 local function charKey()
   return (UnitName("player") or "?") .. "-" .. (GetRealmName and GetRealmName() or "")
@@ -47,6 +51,11 @@ local function onXP()
       s.xp = s.xp + gain
       local z = zoneName()
       s.zones[z] = (s.zones[z] or 0) + gain
+      local mk = math.floor(GetTime() / 60)
+      recent[mk] = (recent[mk] or 0) + gain
+      for k in pairs(recent) do
+        if k < mk - RECENT_SECS / 60 then recent[k] = nil end
+      end
     end
   end
   lastXP, lastMax = xp, mx
@@ -70,6 +79,38 @@ local function fmtTime(s)
   s = math.floor(s or 0)
   if s >= 3600 then return ("%d시간 %d분"):format(math.floor(s / 3600), math.floor(s % 3600 / 60)) end
   return ("%d분"):format(math.floor(s / 60))
+end
+
+-- (0.66.0) 지금 경험치 속도와 다음 레벨까지 남은 시간
+--   최근 30분(접속 5분 이상) 속도를 먼저 쓰고, 모자라면 이 레벨 구간 전체(2분 이상) 속도를 씁니다.
+--   돌려주는 것: { level, xp, max, left, rate(시간당), eta(초, 속도가 없으면 nil), how("recent"|"level"|nil) }
+--   기록이 없거나 경험치 칸이 없으면(만렙 등) nil
+local function XPRate()
+  if not J then return nil end
+  local xp, mx = UnitXP("player"), UnitXPMax("player")
+  local isSecret = rawget(_G, "issecretvalue")
+  if type(isSecret) == "function" then
+    local ok1, s1 = pcall(isSecret, xp)
+    local ok2, s2 = pcall(isSecret, mx)
+    if not ok1 or s1 or not ok2 or s2 then return nil end
+  end
+  if type(xp) ~= "number" or type(mx) ~= "number" or mx <= 0 then return nil end
+  local now = GetTime()
+  local o = { level = J.cur, xp = xp, max = mx, left = math.max(0, mx - xp) }
+  local span = sessionStart and math.min(RECENT_SECS, now - sessionStart) or 0
+  if span >= RECENT_MIN then
+    -- 분 칸을 통째로 더하므로 나누는 시간도 그 칸들의 시작(접속 전이면 접속 시각)부터 잽니다
+    local from, sum = math.floor((now - span) / 60), 0
+    for k, v in pairs(recent) do if k >= from then sum = sum + v end end
+    local secs = now - math.max(from * 60, sessionStart)
+    if sum > 0 and secs > 0 then o.rate, o.how = sum / secs * 3600, "recent" end
+  end
+  if not o.rate then
+    local s = J.levels[J.cur]
+    if s and s.secs > 120 and s.xp > 0 then o.rate, o.how = s.xp / s.secs * 3600, "level" end
+  end
+  if o.rate and o.rate > 0 then o.eta = o.left / o.rate * 3600 end
+  return o
 end
 
 local function topZone(z)
@@ -125,8 +166,10 @@ local function Render()
   add(("|cffffd200지금 %d레벨|r  경험치 %d / %d (%.0f%%)"):format(lv, xp, mx, mx > 0 and xp / mx * 100 or 0))
   add(("  이 레벨에서: 접속 %s · 퀘스트 %d개 · 경험치 %d%s"):format(fmtTime(s.secs), s.quests, s.xp,
     rate and (" · 시간당 %d"):format(rate) or ""))
-  if rate and rate > 0 then
-    add(("  |cff4db8e0지금 속도면 다음 레벨까지 약 %s|r"):format(fmtTime((mx - xp) / rate * 3600)))
+  local r = XPRate()
+  if r and r.eta then
+    add(("  |cff4db8e0지금 속도면 다음 레벨까지 약 %s|r |cff8c8273(%s 시간당 %d)|r"):format(fmtTime(r.eta),
+      r.how == "recent" and "최근 30분" or "이 레벨", math.floor(r.rate)))
   else
     add("  |cff8c8273속도는 2분 이상 기록되면 계산됩니다.|r")
   end
@@ -169,6 +212,7 @@ ev:SetScript("OnEvent", function(_, e, a1, a2)
     J = d.journal[key]
     J.cur = UnitLevel("player") or 1
     lastXP, lastMax, lastTick = UnitXP("player"), UnitXPMax("player"), GetTime()
+    sessionStart = GetTime()
     seg(J.cur)
     return
   end
@@ -195,6 +239,15 @@ tk:SetScript("OnUpdate", function(_, el)
   acc = acc + el
   if acc >= 5 then acc = 0; tick(); if win and win:IsShown() then Render() end end
 end)
+
+KQG.XPRate = XPRate
+
+-- (0.66.0) 창(간단 보기·전체 보기)과 /비서 상태에 붙이는 한 줄. 속도를 모르면 nil
+KQG.XPNote = function()
+  local r = XPRate()
+  if not r or not r.eta then return nil end
+  return ("경험치 시간당 %d · 다음 레벨까지 약 %s"):format(math.floor(r.rate), fmtTime(r.eta))
+end
 
 KQG.JournalCommand = function()
   if not J then return end
