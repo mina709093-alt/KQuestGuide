@@ -2,6 +2,9 @@
 if not SangsuPack or not SangsuPack.RegisterChangelog then return end
 
 SangsuPack:RegisterChangelog("KQuestGuide", {
+  { ver = "0.66.2",
+    "아제로스 비서 성장 비서가 레벨 구간 기록(/kqg 기록)을 읽어 갈 수 있게 했습니다. 길잡이 동작과 기록 방식은 그대로입니다.",
+  },
   { ver = "0.66.1",
     "아제로스 비서 상황 비서가 시간당 경험치·다음 레벨까지 남은 시간을 읽어 갈 수 있게 했습니다(늘 보이는 한 줄). 길잡이 동작은 그대로입니다.",
   },

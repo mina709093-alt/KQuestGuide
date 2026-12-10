@@ -242,6 +242,14 @@ end)
 
 KQG.XPRate = XPRate
 
+-- (0.66.2) 레벨 구간 기록을 읽기만 합니다(코어 Quest 서비스 Levels()가 복사해 감). 기록이 없으면 nil
+--   돌려주는 것: 레벨별 구간 표(원본), 지금 레벨, 지역 이름을 고르는 함수(topZone)
+KQG.JournalLevels = function()
+  if not J then return nil end
+  tick()
+  return J.levels, J.cur, topZone
+end
+
 -- (0.66.0) 창(간단 보기·전체 보기)과 /비서 상태에 붙이는 한 줄. 속도를 모르면 nil
 KQG.XPNote = function()
   local r = XPRate()

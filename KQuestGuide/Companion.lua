@@ -7,6 +7,7 @@
 --     길잡이 창들의 판정을 읽기만 하고, 부를 때만 계산(10초 기억). 서비스 version은 1 그대로
 --   · (0.66.0) /비서 상태 줄에 시간당 경험치·다음 레벨까지 남은 시간(Journal.lua KQG.XPNote) 한 줄을 붙임
 --   · (0.66.1) Quest 서비스에 XP()(시간당 경험치·다음 레벨까지 복사본)를 추가만 함. 상황 비서 한 줄 띠가 읽음
+--   · (0.66.2) Quest 서비스에 Levels()(레벨 구간 기록 복사본)를 추가만 함. 성장 비서 [레벨] 탭이 읽음
 --   · 안내 흐름(Compute·단계·화살표·SPF·자동 수락)은 바꾸지 않습니다. KQG.Steps()의 결과를 읽기만 합니다.
 --   · 끄기는 아직 지원하지 않습니다(길잡이 전체를 쉬게 하는 일은 따로 단계로). 그래서 코어 설정 창에 [항상]으로 보입니다.
 --   · 코어는 PLAYER_LOGIN 때 찾습니다. 코어가 OptionalDeps로 KQuestGuide를 두고 있어서 반대 방향 OptionalDeps는 넣지 않습니다.
@@ -191,6 +192,33 @@ function Service.XP()
     if okN then o.note = plain(n) end
   end
   return o
+end
+
+-- (0.66.2) 레벨 구간 기록(Journal.lua, /kqg 기록)의 복사본. 기록이 없으면 nil
+--   n: 최근 몇 레벨(기본 10, 최대 60, 지금 레벨 포함)
+--   → { cur, rows = { { level, secs, xp, quests, zone }, ... } (레벨 오름차순) }
+function Service.Levels(n)
+  if type(K.JournalLevels) ~= "function" then return nil end
+  local ok, levels, cur, topZone = pcall(K.JournalLevels)
+  if not ok or type(levels) ~= "table" then return nil end
+  n = math.min(60, math.max(1, math.floor(num(n) or 10)))
+  local keys = {}
+  for lv, s in pairs(levels) do
+    if num(lv) and type(s) == "table" then keys[#keys + 1] = lv end
+  end
+  table.sort(keys)
+  local rows = {}
+  for i = math.max(1, #keys - n + 1), #keys do
+    local s = levels[keys[i]]
+    local zone
+    if type(topZone) == "function" then
+      local okZ, z = pcall(topZone, s.zones)
+      if okZ and z ~= "-" then zone = plain(z) end
+    end
+    rows[#rows + 1] = { level = keys[i], secs = num(s.secs) or 0, xp = num(s.xp) or 0,
+      quests = num(s.quests) or 0, zone = zone }
+  end
+  return { cur = num(cur), rows = rows }
 end
 
 -- /비서 상태 줄: "퀘스트 길잡이 0.59.0: 수락 · 이름 외 1개 (NPC, 지역)"
