@@ -2,6 +2,10 @@
 if not SangsuPack or not SangsuPack.RegisterChangelog then return end
 
 SangsuPack:RegisterChangelog("KQuestGuide", {
+  { ver = "0.66.3",
+    "12월 11일 취합 데이터 반영: 수집 퀘스트 217→237, 제출 위치 59→60, 목표 위치 238→269",
+    "목표 위치 보정(진행 기록에서 목표가 실제로 오른 곳): 퀘스트 6→11개, 목표 7→12개",
+  },
   { ver = "0.66.2",
     "아제로스 비서 성장 비서가 레벨 구간 기록(/kqg 기록)을 읽어 갈 수 있게 했습니다. 길잡이 동작과 기록 방식은 그대로입니다.",
   },
