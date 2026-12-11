@@ -10,6 +10,29 @@ local KQG = KQG
 if not KQG then return end
 
 local Q, F = KQG.Q, KQG.F
+
+-- (0.68.0) 던전 퀘스트 분류·검증 (DungeonQuest.lua, docs/tools/kqg_dungeon_classify.lua가 만듦)
+--   [던전 key][퀘스트 번호] = { c = A|B|C|D|?|X, f = a|h|b, v = V|P|U|C, s 출처, d 날짜, of, nb, why }
+--   D(연계 앞뒤 단계·소개·반복·Forever 불가)는 줄에서 빼고, 검증 대기(등급 C·?·X)는 맨 아래 따로 둡니다.
+--   자료가 없으면(파일이 없거나 그 던전·퀘스트가 없으면) 예전 판정 그대로입니다.
+local DQ = KQG.DungeonQuest or {}
+local function Cls(d, id)
+  local t = d and DQ[d.key]
+  return t and t[id] or nil
+end
+local function IsWait(e) return e ~= nil and (e.v == "C" or e.c == "?" or e.c == "X") end
+local function IsDrop(e) return e ~= nil and e.c == "D" and not IsWait(e) end
+-- 선행이 "소개 퀘스트(안 해도 됨)"로 바뀐 퀘스트의 KQG 자료 줄 (처음 쓸 때 한 번 만듦)
+local nbRec
+local function NoPrereq(r)
+  if not nbRec then
+    nbRec = {}
+    for _, t in pairs(DQ) do
+      for id, e in pairs(t) do if e.nb and Q[id] then nbRec[Q[id]] = true end end
+    end
+  end
+  return nbRec[r] == true
+end
 local function Print(m) if KQG.Print then KQG.Print(m) end end
 local function db() return KQG.DB and KQG.DB() end
 
@@ -72,6 +95,7 @@ local function CanEverTake(id)
 end
 
 local function UnmetPrereq(r)
+  if NoPrereq(r) then return nil end -- (0.68.0) Questie가 소개 퀘스트로 바꾼 예전 선행 (게임 확인: 1198 없이 1200)
   if r[F.PREG] then
     for _, p in ipairs(r[F.PREG]) do if not KQG.IsDone(p) then return p end end
   end
@@ -170,19 +194,27 @@ local ACC = {
   IC = { "[내부 연계]", { 0.72, 0.52, 0.96 } },
   U = { "[위치 확인 필요]", C_MUTED },
   N = { "[후속]", { 0.85, 0.78, 0.45 } }, -- (0.46.0) 던전 퀘스트를 끝낸 뒤 이어지는 퀘스트
+  W = { "[검증 대기]", C_MUTED }, -- (0.68.0) 출처끼리 다르거나 받는 곳을 정할 수 없음: 안내하지 않음
 }
 local ACC_DESC = {
   E = "던전 밖에서 받습니다.", I = "던전 안에서 받습니다.",
   EC = "선행 퀘스트를 마친 뒤 던전 밖에서 받습니다.", IC = "선행 퀘스트를 마친 뒤 던전 안에서 받습니다.",
   U = "받는 곳을 자료로 확인하지 못했습니다.",
   N = "던전 퀘스트를 끝낸 뒤 이어지는 퀘스트입니다.",
+  W = "자료끼리 맞지 않거나 받는 곳을 확인하지 못해 아직 안내하지 않습니다.",
 }
 local VS_TEXT = {
   ok = "확인됨 (Dungeon Codex와 QuestieDB Forever 모두 이 던전)",
   hi = "높은 신뢰도 (QuestieDB Forever 자료)",
   chk = "추가 확인 필요",
 }
-local FILTERS = { { "all", "전체" }, { "ext", "외부" }, { "int", "내부" }, { "boss", "보스별" } }
+-- (0.68.0) 분류·검증 툴팁 글 (DungeonQuest.lua 칸 뜻)
+local CLS_TEXT = { A = "미리 받아 가는 퀘스트", B = "던전 안에서 받는 퀘스트", C = "밖에서 앞 단계를 받아야 안에서 이어지는 퀘스트",
+  D = "던전 퀘스트 아님(연계 앞뒤 단계)", ["?"] = "받는 곳 확인 못 함", X = "자료 없음" }
+local GRADE_TEXT = { V = "확인됨(독립된 출처끼리 일치)", P = "QuestieDB와 Dungeon Codex 일치", U = "한 출처(QuestieDB)뿐", C = "출처끼리 다름" }
+local SRC_NAME = { q = "QuestieDB Forever", c = "Dungeon Codex", w = "wowf.io 대조", g = "게임 확인" }
+-- (0.69.0) 탭: 내 진영 · 상대 진영(보기만) · 보스별. 예전 [외부][내부] 저장값은 "all"로 봄
+local FILTERS = { { "mine", "내 진영" }, { "other", "상대 진영" }, { "boss", "보스별" } }
 -- (0.46.0) 던전 퀘스트 ↔ 보스 (DungeonBoss.lua: QuestieDB 퀘스트 목표·아이템 드롭을 보스 NPC 번호로 맞춘 자료)
 local DBOSS = KQG.DungeonBoss or {}
 local BOSS_HOW = { k = "처치", i = "보스가 떨어뜨리는 아이템", s = "보스가 떨어뜨리는 시작 아이템" }
@@ -233,8 +265,14 @@ local function MyFaction() return KQG.Faction() == "H" and "h" or "a" end
 local function DungeonFaction(d)
   local a, h = false, false
   for _, cq in ipairs(d.q or {}) do
-    if cq.side ~= "h" then a = true end
-    if cq.side ~= "a" then h = true end
+    -- (0.68.0) 분류 자료가 있으면 그 진영(f), 빠진 줄(D)은 세지 않음
+    local e = Cls(d, cq.id)
+    local side = cq.side
+    if e and e.f then side = (e.f ~= "b") and e.f or nil end
+    if not IsDrop(e) then
+      if side ~= "h" then a = true end
+      if side ~= "a" then h = true end
+    end
   end
   if a and h then return "AH" elseif a then return "A" elseif h then return "H" end
   return nil
@@ -253,32 +291,53 @@ local function MineOK(id)
 end
 
 -- 내가 받을 수 있는 던전 퀘스트인지 (진영 → KQuestGuide 데이터가 있으면 종족·직업·진영)
-local function Mine(cq)
+--   (0.69.0) fac에 상대 진영("a"|"h")을 주면 보기 전용: 진영·직업만 보고 종족은 보지 않음
+local function Mine(cq, e, fac)
   if cq.vs == "no" then return false end -- (0.37.0) Forever에서 받을 수 없는 퀘스트
-  if cq.side and cq.side ~= MyFaction() then return false end
+  local me = fac or MyFaction()
+  if e and e.f then
+    if e.f ~= "b" and e.f ~= me then return false end -- (0.68.0) 분류 자료의 진영 하나
+  elseif cq.side and cq.side ~= me then return false end
   local r = Q[cq.id]
   if r and r.bl and KQG.Hidden and KQG.Hidden(cq.id) then return false end
+  if r and me ~= MyFaction() then
+    if not KQG.Bit(r[F.CLASSES], KQG.ClassBit()) then return false end
+    local s = r[F.START]
+    local fr = s and s[7]
+    return not (fr and fr ~= "" and not string.find(fr, me == "h" and "H" or "A", 1, true))
+  end
   if r then return MineOK(cq.id) end
   return true
 end
 
 -- 선행 퀘스트 하나 고르기: 모두 필요(PREG)는 첫 번째, 하나만 필요(PRES)는 완료한 것 → 내가 받을 수 있는 것
-local function PickPrereq(r)
+local function PickPrereq(r, fac)
   if r[F.PREG] then
     for _, p in ipairs(r[F.PREG]) do if Q[p] then return p end end
   end
   if r[F.PRES] then
+    -- (0.69.0) 상대 진영 보기(fac): 내 완료·종족 대신 그 진영이 받는 선행(시작 진영 칸이 비었거나 그 진영)
+    if fac then
+      local L = fac == "h" and "H" or "A"
+      for _, p in ipairs(r[F.PRES]) do
+        local s = Q[p] and Q[p][F.START]
+        local fr = s and s[7]
+        if Q[p] and not (fr and fr ~= "" and not string.find(fr, L, 1, true)) then return p end
+      end
+      return nil
+    end
     for _, p in ipairs(r[F.PRES]) do if Q[p] and KQG.IsDone(p) then return p end end
     for _, p in ipairs(r[F.PRES]) do if Q[p] and MineOK(p) then return p end end
   end
   return nil
 end
 
--- 첫 단계부터 이 퀘스트까지의 연계 (최대 15단계)
-local function ChainTo(id)
+-- 첫 단계부터 이 퀘스트까지의 연계 (최대 15단계). (0.69.0) fac = 상대 진영 보기
+local function ChainTo(id, fac)
   local list, seen, cur = { id }, { [id] = true }, id
   for _ = 1, 15 do
-    local p = Q[cur] and PickPrereq(Q[cur])
+    if Q[cur] and NoPrereq(Q[cur]) then break end -- (0.68.0) 소개 퀘스트는 연계 단계로 묶지 않음
+    local p = Q[cur] and PickPrereq(Q[cur], fac)
     if not p then
       local cq = not Q[cur] and codexQ[cur]
       p = cq and cq.pre and cq.pre[1]
@@ -349,10 +408,16 @@ end
 
 -- (0.37.0) 수락 위치: "E" | "I" | "EC" | "IC" | "U"
 --   DungeonData의 acc 칸(QuestieDB Forever로 계산)을 먼저 쓰고, 없으면 KQG 시작 위치로 판정합니다.
-local function AccOf(id, cq)
+local function AccOf(id, cq, e)
   cq = cq or codexQ[id]
-  if cq and cq.acc and ACC[cq.acc] then return cq.acc end
   local r = Q[id]
+  -- (0.68.0) 분류 자료: A 밖에서(선행 있으면 EC) · B 안에서(선행 있으면 IC) · C 밖 선행 뒤 안에서(IC)
+  if e and (e.c == "A" or e.c == "B" or e.c == "C") then
+    if e.c == "C" then return "IC" end
+    local pre = not (r and NoPrereq(r)) and ((r and (r[F.PREG] or r[F.PRES])) or (not r and cq and cq.pre and #cq.pre > 0))
+    return (e.c == "A" and "E" or "I") .. (pre and "C" or "")
+  end
+  if cq and cq.acc and ACC[cq.acc] then return cq.acc end
   local base = "U"
   local s = r and r[F.START]
   if s then
@@ -367,7 +432,16 @@ local function AccBadge(acc)
   local a = ACC[acc] or ACC.U
   return Hex(a[2]) .. a[1] .. "|r"
 end
-local ACC_ORDER = { E = 1, EC = 1, I = 2, IC = 2, U = 3, N = 4 }
+local ACC_ORDER = { E = 1, EC = 1, I = 2, IC = 2, U = 3, W = 3, N = 4 }
+-- (0.69.0) 화면 구역: 1 미리 받기 · 2 던전 안에서 받기 · 3 앞 단계 받고 안에서 이어짐 · 4 검증 대기 · 5 끝낸 뒤 이어지는 퀘스트
+--   분류 자료(A·B·C)가 있으면 그것으로, 없으면 수락 위치(E·EC → 1, I → 2, IC → 3), 받는 곳 모름(U)·검증 대기(W)는 4
+local function SecOf(acc, e)
+  if acc == "W" or acc == "U" then return 4 end
+  if acc == "N" then return 5 end
+  if e and e.c == "A" then return 1 elseif e and e.c == "B" then return 2 elseif e and e.c == "C" then return 3 end
+  if acc == "I" then return 2 elseif acc == "IC" then return 3 end
+  return 1
+end
 local function PassFilter(acc, filter)
   if filter == "ext" then return acc == "E" or acc == "EC" end
   if filter == "int" then return acc == "I" or acc == "IC" end
@@ -393,19 +467,27 @@ end
 -- 고른 던전의 줄 목록 만들기
 local expanded = {}
 -- filter: nil/"all" 전체, "ext" 외부 수락(E·EC), "int" 내부 수락(I·IC). 완료/전체 수는 거르기 전 기준
-local function BuildRows(d, filter)
-  local mine, here = {}, {}
+-- (0.69.0) fac: 상대 진영("a"|"h")을 주면 보기 전용 줄(view = true, 상태 "none", 완료 수 0). 없으면 내 진영
+local function BuildRows(d, filter, fac)
+  if fac == MyFaction() then fac = nil end
+  local mine, here, cls = {}, {}, {}
   for _, cq in ipairs(d.q or {}) do
-    if Mine(cq) and not here[cq.id] then
+    local e = Cls(d, cq.id)
+    -- (0.68.0) D(연계 앞뒤 단계·소개·반복·Forever 불가)는 줄로 만들지 않음
+    if not IsDrop(e) and Mine(cq, e, fac) and not here[cq.id] then
       mine[#mine + 1] = cq.id
       here[cq.id] = cq
+      cls[cq.id] = e
     end
   end
-  local acc = {}
-  for _, id in ipairs(mine) do acc[id] = AccOf(id, here[id]) end
-  -- (0.37.0) 외부 수락 → 내부 수락 → 위치 확인 필요, 같은 묶음 안에서는 레벨 낮은 순
+  local acc, sec = {}, {}
+  for _, id in ipairs(mine) do
+    acc[id] = IsWait(cls[id]) and "W" or AccOf(id, here[id], cls[id])
+    sec[id] = SecOf(acc[id], cls[id])
+  end
+  -- (0.37.0) 외부 수락 → 내부 수락 → 위치 확인 필요, 같은 묶음 안에서는 레벨 낮은 순 ((0.69.0) 화면 구역 순)
   table.sort(mine, function(a, b)
-    local ga, gb = ACC_ORDER[acc[a]] or 3, ACC_ORDER[acc[b]] or 3
+    local ga, gb = sec[a], sec[b]
     if ga ~= gb then return ga < gb end
     local la = (Q[a] and Q[a][F.LVL]) or (codexQ[a] and codexQ[a].lv) or 0
     local lb = (Q[b] and Q[b][F.LVL]) or (codexQ[b] and codexQ[b].lv) or 0
@@ -415,7 +497,7 @@ local function BuildRows(d, filter)
   -- 다른 던전 퀘스트의 연계 단계로 이미 들어가는 퀘스트는 따로 보여 주지 않음
   local chains, inner = {}, {}
   for _, id in ipairs(mine) do
-    local ch = ChainTo(id)
+    local ch = acc[id] == "W" and { id } or ChainTo(id, fac) -- (0.68.0) 검증 대기 줄은 다른 줄을 묶지 않음
     chains[id] = ch
     for i = 1, #ch - 1 do inner[ch[i]] = true end
   end
@@ -423,27 +505,29 @@ local function BuildRows(d, filter)
   local count = { ext = 0, int = 0 }
   for _, id in ipairs(mine) do
     if not inner[id] then
-      total = total + 1
-      local st = QState(id)
-      if st == "done" then done = done + 1 end
       local a = acc[id]
+      local st = fac and "none" or QState(id)
+      if a ~= "W" then -- (0.68.0) 검증 대기는 완료/전체 수에 넣지 않음
+        total = total + 1
+        if st == "done" then done = done + 1 end
+      end
       if a == "E" or a == "EC" then count.ext = count.ext + 1 elseif a == "I" or a == "IC" then count.int = count.int + 1 end
       if PassFilter(a, filter) then
         n = n + 1
         local ch = chains[id]
         if #ch == 1 then
-          rows[#rows + 1] = { num = n .. ".", id = id, acc = a, cq = here[id], text = AccBadge(a) .. " " .. StartText(id), state = st }
+          rows[#rows + 1] = { num = n .. ".", id = id, acc = a, sec = sec[id], view = fac, cq = here[id], cls = cls[id], text = AccBadge(a) .. " " .. StartText(id), state = st }
         else
           local cnt = 0
-          for _, c in ipairs(ch) do if KQG.IsDone(c) then cnt = cnt + 1 end end
+          if not fac then for _, c in ipairs(ch) do if KQG.IsDone(c) then cnt = cnt + 1 end end end
           local where = WhereText(id)
-          rows[#rows + 1] = { num = n .. ".", id = id, chain = ch, header = true, acc = a, cq = here[id],
+          rows[#rows + 1] = { num = n .. ".", id = id, chain = ch, header = true, acc = a, sec = sec[id], view = fac, cq = here[id], cls = cls[id],
             text = AccBadge(a) .. " " .. QTitle(id) .. (where ~= "" and (" - " .. where) or ""),
             state = st, progress = st ~= "done" and string.format("%d/%d", cnt, #ch) or nil }
           if expanded[d.key .. ":" .. id] then
             for i, c in ipairs(ch) do
-              local ca = AccOf(c, here[c])
-              rows[#rows + 1] = { num = n .. "_" .. i, id = c, acc = ca, cq = here[c], text = AccBadge(ca) .. " " .. StartText(c), state = QState(c), child = true }
+              local ca = AccOf(c, here[c], Cls(d, c))
+              rows[#rows + 1] = { num = n .. "_" .. i, id = c, acc = ca, cq = here[c], text = AccBadge(ca) .. " " .. StartText(c), state = fac and "none" or QState(c), child = true, view = fac }
             end
           end
         end
@@ -500,7 +584,8 @@ end
 --   이 던전 퀘스트가 아니고, 내가 받을 수 있고, 아직 끝내지 않은 것. BuildRows 결과에는 넣지 않습니다.
 local function FollowRows(d, rows)
   local here, out, seen = {}, {}, {}
-  for _, cq in ipairs(d.q or {}) do here[cq.id] = true end
+  -- (0.68.0) 빠진 줄(D: 던전 밖 후속 등)은 "끝낸 뒤 이어지는 퀘스트"에 나올 수 있게 둠
+  for _, cq in ipairs(d.q or {}) do if not IsDrop(Cls(d, cq.id)) then here[cq.id] = true end end
   for _, it in ipairs(rows) do
     if not it.child then
       for _, f in ipairs(FollowersOf(it.id) or {}) do
@@ -523,7 +608,7 @@ end
 -- (0.46.0) 놓치기 쉬운 퀘스트: 이유 글 또는 nil. 아직 받지 않은 던전 퀘스트 줄만 봅니다.
 --   보스가 떨어뜨리는 시작 아이템 > 아이템으로 시작 > 안쪽 연계(IC)인데 선행을 아직 끝내지 않음
 local function Missable(it, d)
-  if it.child or it.follow or it.state ~= "none" then return nil end
+  if it.child or it.follow or it.state ~= "none" or it.acc == "W" or it.view then return nil end
   local id = it.id
   local r, cq = Q[id], it.cq or codexQ[id]
   for _, b in ipairs(BossesOf(d, id) or {}) do
@@ -544,7 +629,7 @@ end
 local function Readiness(d, rows, level)
   local c = { out = 0, pre = 0, low = 0, inside = 0, have = 0, miss = 0 }
   for _, it in ipairs(rows) do
-    if not it.child and it.state ~= "done" then
+    if not it.child and it.state ~= "done" and it.acc ~= "W" then
       if it.state == "accepted" or it.state == "complete" then c.have = c.have + 1
       else
         local r = Q[it.id]
@@ -668,6 +753,10 @@ end
 local win
 local S = KQG.Skin
 local list, offset, offL, sel = {}, 0, 0, nil
+-- (0.69.0) 창을 닫으면 처음으로: other 상대 진영 탭(보기만), wait 검증 대기 구역 펼침. 저장하지 않음
+local view = { other = false, wait = false }
+local FAC_NAME = { a = "얼라이언스", h = "호드" }
+local FAC_INK = { a = { 0.35, 0.60, 1.00 }, h = { 0.90, 0.32, 0.30 } } -- 진영 탭 밑줄에만 씀
 local order = {} -- (0.43.0) 왼쪽 목록 순서: 지금 가기 좋은 던전부터
 -- (0.43.0) 새 모양: 너비 600, 왼쪽 목록 190
 local W, H, LEFT_W = 600, 540, 190
@@ -679,7 +768,7 @@ local QROW_H, SEC_H, POOL = 34, 22, 16
 local function CurFilter()
   local db_ = db()
   local f = db_ and db_.dungeonFilter
-  if f == "ext" or f == "int" or f == "boss" then return f end
+  if f == "boss" then return f end -- (0.69.0) 예전 "ext"·"int"는 탭이 없어져 전체로 봄 (저장값은 그대로 둠)
   return "all"
 end
 
@@ -802,6 +891,8 @@ local function RowPill(it, level)
   end
   if STATE_PILL[it.state] then return STATE_PILL[it.state] end
   local r = Q[it.id]
+  if it.acc == "W" then return { "검증 대기", S.INK.off } end -- (0.68.0)
+  if it.view then return nil end -- (0.69.0) 상대 진영 탭: 상태를 판단하지 않음
   if it.follow and r and UnmetPrereq(r) then return { "던전 퀘스트 뒤", S.INK.off } end -- (0.46.0)
   if r and UnmetPrereq(r) then return { "선행 필요", S.INK.warn } end
   local mn = (r and r[F.MIN]) or (it.cq and it.cq.min) or 0
@@ -833,18 +924,31 @@ local function SubText(it)
   local lv = (r and r[F.LVL]) or (it.cq and it.cq.lv)
   if lv and lv > 0 then parts[#parts + 1] = "레벨 " .. lv end
   if it.follow and it.after then parts[#parts + 1] = "앞: " .. QTitle(it.after) end
-  if it.header and it.state ~= "done" then
-    for _, c in ipairs(it.chain) do
-      if not KQG.IsDone(c) then
-        if c ~= id then parts[#parts + 1] = "다음: " .. QTitle(c) end
-        break
-      end
-    end
-  end
+  -- (0.69.0) 연계 "다음:"은 카드 셋째 줄(ThirdText)로 옮김
+  -- (0.68.0) 한 출처뿐인 퀘스트는 "확인 중", 검증 대기는 이유
+  if it.acc == "W" and it.cls and it.cls.why then parts[#parts + 1] = it.cls.why
+  elseif it.cls and it.cls.v == "U" then parts[#parts + 1] = "확인 중" end
   return table.concat(parts, " · ")
 end
 
-local SECTION = { "가기 전에 받을 퀘스트", "던전 안에서 받는 퀘스트", "받는 곳 확인이 필요한 퀘스트", "끝낸 뒤 이어지는 퀘스트" }
+-- (0.69.0) 카드 셋째 줄: 연계 진행과 다음 단계, 또는 먼저 끝낼 선행. 없으면 nil
+local function ThirdText(it)
+  if it.child or it.follow or it.state == "done" then return nil end
+  if it.header then
+    local cnt, nxt = 0, nil
+    for _, c in ipairs(it.chain) do
+      if not it.view and KQG.IsDone(c) then cnt = cnt + 1 elseif not nxt then nxt = c end
+    end
+    return string.format("연계 %d/%d단계", cnt, #it.chain) .. ((nxt and nxt ~= it.id) and (" · 다음: " .. QTitle(nxt)) or "")
+  end
+  local r = Q[it.id]
+  local p = not it.view and r and UnmetPrereq(r)
+  if p then return "먼저 끝낼 퀘스트: " .. QTitle(p) end
+  return nil
+end
+
+-- (0.69.0) 구역 제목 (SecOf 번호 순). 4 검증 대기는 접힌 한 줄로 시작
+local SECTION = { "미리 받기", "던전 안에서 받기", "앞 단계 받고 안에서 이어짐", "검증 대기", "끝낸 뒤 이어지는 퀘스트" }
 
 -- (0.46.0) 보스별 보기: 줄(연계 머리줄 + 펼친 단계)을 보스 순서대로 묶고, 보스와 상관없는 줄은 맨 뒤
 local function BossList(d, rows)
@@ -893,19 +997,43 @@ local function BossList(d, rows)
 end
 
 -- 줄 목록에 구역 제목을 끼워 넣은 화면 목록
-local function DisplayList(d, rows, filter)
-  if filter == "boss" then return BossList(d, rows) end
-  local out, last = {}, nil
+--   (0.69.0) 구역 1~3은 늘 제목을 두고(0개면 흐린 제목만), 4 검증 대기·5 끝낸 뒤는 있을 때만.
+--   검증 대기는 waitOpen일 때만 줄을 펼침. 보스별 보기에는 검증 대기 줄을 넣지 않음
+local function DisplayList(d, rows, filter, waitOpen)
+  -- 연계 머리줄과 펼친 단계를 한 묶음으로 구역별로 모음
+  local blocks, cur = { {}, {}, {}, {}, {} }, nil
   for _, it in ipairs(rows) do
     if not it.child then
-      local g = ACC_ORDER[it.acc or "U"] or 3
-      if g ~= last then
-        out[#out + 1] = { section = SECTION[g] }
-        last = g
-      end
       if it.header then it.open = expanded[d.key .. ":" .. it.id] == true end
+      local g = it.sec or SecOf(it.acc or "U", it.cls)
+      cur = { it }
+      if not (filter == "boss" and g == 4) then table.insert(blocks[g], cur) end
+    elseif cur then
+      cur[#cur + 1] = it
     end
-    out[#out + 1] = it
+  end
+  if filter == "boss" then
+    local flat = {}
+    for g = 1, 5 do
+      if g ~= 4 then for _, bl in ipairs(blocks[g]) do for _, it in ipairs(bl) do flat[#flat + 1] = it end end end
+    end
+    return BossList(d, flat)
+  end
+  local out = {}
+  if #rows == 0 then return out end
+  for g = 1, 5 do
+    local n = #blocks[g]
+    if g <= 3 or n > 0 then
+      if g == 4 then
+        out[#out + 1] = { section = string.format("%s %s %d개 · 확인 중이라 안내하지 않음", waitOpen and "-" or "+", SECTION[4], n),
+          sec = 4, wait = true }
+      else
+        out[#out + 1] = { section = SECTION[g] .. " " .. n, sec = g, dim = n == 0 }
+      end
+      if g ~= 4 or waitOpen then
+        for _, bl in ipairs(blocks[g]) do for _, it in ipairs(bl) do out[#out + 1] = it end end
+      end
+    end
   end
   return out
 end
@@ -973,35 +1101,53 @@ local function RenderLeft()
   end
 end
 
+-- (0.69.0) 퀘스트 카드: 테두리 상자 안에 제목+상태 알약 / 레벨·받는 곳 / (있으면) 연계·선행 셋째 줄.
+--   연계를 펼친 단계 줄은 카드 없이 들여 쓴 두 줄. 돌려주는 값 = 이 줄이 차지하는 높이(카드 사이 CARD_GAP 포함)
+local CARD_GAP = 6
+local function CardShow(row, on)
+  Shown(row.card, on)
+  for _, e in ipairs(row.edge) do Shown(e, on) end
+end
 local function LayoutQuestRow(row, it, level, dkey, d)
   row.item = it
   row.cap:Hide() row.line:Hide()
+  CardShow(row, false)
   if it.section then
     row:SetHeight(SEC_H)
-    row.title:Hide() row.sub:Hide() row.strike:Hide() row.pill:Hide()
+    row.title:Hide() row.sub:Hide() row.sub3:Hide() row.strike:Hide() row.pill:Hide()
     row.cap:SetText(it.section)
+    Ink(row.cap, it.dim and C_MUTED or it.wait and S.INK.warn or S.INK.label)
     row.cap:Show()
     return SEC_H
   end
-  local x = it.child and 22 or 6
-  row:SetHeight(QROW_H)
-  row.title:ClearAllPoints()
-  row.title:SetPoint("TOPLEFT", row, "TOPLEFT", x, -4)
-  row.title:SetPoint("RIGHT", row, "RIGHT", -92, 0)
-  row.sub:ClearAllPoints()
-  row.sub:SetPoint("TOPLEFT", row, "TOPLEFT", x, -19)
-  row.sub:SetPoint("RIGHT", row, "RIGHT", -8, 0)
+  local child = it.child
+  local x = child and 24 or 12
   local done = it.state == "done"
-  row.title:SetText((it.child and (Hex(C_MUTED) .. it.num:gsub("^%d+_", "") .. "단계|r  ") or "") .. QTitle(it.id))
+  local third = not child and ThirdText(it)
+  row.title:ClearAllPoints()
+  row.title:SetPoint("TOPLEFT", row, "TOPLEFT", x, child and -3 or -7)
+  row.title:SetPoint("RIGHT", row, "RIGHT", -96, 0)
+  row.sub:ClearAllPoints()
+  row.sub:SetPoint("TOPLEFT", row, "TOPLEFT", x, child and -17 or -23)
+  row.sub:SetPoint("RIGHT", row, "RIGHT", -12, 0)
+  row.sub3:ClearAllPoints()
+  row.sub3:SetPoint("TOPLEFT", row, "TOPLEFT", x, -38)
+  row.sub3:SetPoint("RIGHT", row, "RIGHT", -12, 0)
+  row.pill:ClearAllPoints()
+  row.pill:SetPoint("TOPRIGHT", row, "TOPRIGHT", -12, child and -2 or -6)
+  row.title:SetText((child and (Hex(C_MUTED) .. it.num:gsub("^%d+_", "") .. "단계|r  ") or "") .. QTitle(it.id))
   if done then Ink(row.title, C_MUTED) else Ink(row.title, C_TEXT) end
   row.title:Show()
   -- (0.46.0) 놓치기 쉬운 퀘스트는 둘째 줄 앞에 주의 표시 (이유는 툴팁)
   local miss = d and Missable(it, d)
   -- (0.47.0) 보상이 내 추천 장비면 둘째 줄 앞에 초록 "추천 보상" (던전 준비와 장비를 같이 챙기는 퀘스트)
-  local rb = not done and BestReward(it.id)
+  local rb = not done and not it.view and BestReward(it.id)
   row.sub:SetText((rb and (Hex(S.INK.good) .. "추천 보상 " .. rb.slot .. "|r · ") or "")
     .. (miss and (Hex(S.INK.warn) .. "놓치기 쉬움|r · ") or "") .. SubText(it))
   Shown(row.sub, not done)
+  row.sub3:SetText(third or "")
+  Ink(row.sub3, (third and not it.header) and S.INK.warn or C_ACCENT)
+  Shown(row.sub3, third and true or false)
   SetPill(row.pill, RowPill(it, level))
   Shown(row.strike, done)
   if done then
@@ -1011,9 +1157,19 @@ local function LayoutQuestRow(row, it, level, dkey, d)
     row.strike:SetPoint("LEFT", row.title, "LEFT", 0, 0)
     row.strike:SetWidth(w)
   end
-  row.line:Show()
-  if done then row:SetHeight(24) return 24 end
-  return QROW_H
+  if child then
+    row.line:Show()
+    row:SetHeight(done and 22 or 32)
+    return done and 22 or 32
+  end
+  local h = done and 26 or third and 56 or 42
+  row:SetHeight(h + CARD_GAP)
+  row.card:ClearAllPoints()
+  row.card:SetPoint("TOPLEFT", row, "TOPLEFT", 4, 0)
+  row.card:SetPoint("TOPRIGHT", row, "TOPRIGHT", -4, 0)
+  row.card:SetHeight(h)
+  CardShow(row, true)
+  return h + CARD_GAP
 end
 
 RenderRight = function()
@@ -1039,14 +1195,21 @@ RenderRight = function()
   Shown(win.ent, d.ent ~= nil)
   win.ent.fs:SetText(EntGuided(d) and "안내 취소" or "입구 길 안내")
   local filter = CurFilter()
-  local rows, dn, total, cnt = BuildRows(d, filter)
-  local got = 0
-  for _, it in ipairs(rows) do if not it.child and (it.state == "accepted" or it.state == "complete") then got = got + 1 end end
-  win.prog:SetText(total > 0 and string.format("%d개 중 %d 완료 · 받음 %d", total, dn, got) or "내가 받을 수 있는 퀘스트가 없습니다.")
+  -- (0.69.0) 머리·준비 요약·장비 비교는 늘 내 진영 줄(all) 기준, 목록(rows)은 고른 탭 기준
+  local all, dn, total = BuildRows(d)
+  local otherFac = MyFaction() == "h" and "a" or "h"
+  local orows, _, ototal = BuildRows(d, "all", otherFac)
+  local rows = view.other and orows or all
+  local got, nw = 0, 0
+  for _, it in ipairs(all) do
+    if not it.child and (it.state == "accepted" or it.state == "complete") then got = got + 1 end
+    if not it.child and it.acc == "W" then nw = nw + 1 end
+  end
+  win.prog:SetText(total > 0 and (string.format("%d개 중 %d 완료 · 받음 %d", total, dn, got) .. (nw > 0 and (" · 검증 대기 " .. nw) or ""))
+    or "내가 받을 수 있는 퀘스트가 없습니다.")
   win.bar:SetWidth(math.max(1, (W - LEFT_W - 26) * (total > 0 and dn / total or 0)))
   Shown(win.bar, total > 0 and dn > 0)
   -- (0.46.0) 준비 요약 줄과 보스별 탭 숫자 (거르기 전 줄 기준)
-  local all = (filter == "all" or filter == "boss") and rows or BuildRows(d)
   if total > 0 and dn < total then
     local ready, txt = ReadyText(Readiness(d, all, level))
     win.ready:SetText(txt)
@@ -1063,14 +1226,23 @@ RenderRight = function()
   win.cmpData, win.cmpEV, win.cmpEVN = cd, ev, evn
   win.cmp.fs:SetText(#win.cmpData > 0 and ("장비 비교 " .. #win.cmpData) or "장비 비교")
   Ink(win.cmp.fs, #win.cmpData > 0 and S.INK.good or C_MUTED)
+  -- (0.69.0) 탭: [내 진영 n] [상대 진영 n] [보스별 n]. 상대 진영은 보기만 (view.other, 저장 안 함)
+  local active = view.other and "other" or filter == "boss" and "boss" or "mine"
   for _, b in ipairs(win.filters or {}) do
-    local n = b.key == "ext" and cnt.ext or b.key == "int" and cnt.int or b.key == "boss" and nb or total
-    b.t:SetText(b.label .. " " .. n)
-    if b.key == filter then Ink(b.t, S.INK.title) b.ul:Show() else Ink(b.t, C_MUTED) b.ul:Hide() end
+    local n, label
+    if b.key == "mine" then n, label = total, FAC_NAME[MyFaction()]
+    elseif b.key == "other" then n, label = ototal, FAC_NAME[otherFac]
+    else n, label = nb, "보스별" end
+    b.t:SetText(label .. " " .. n)
+    local on = b.key == active
+    Ink(b.t, on and S.INK.title or (n == 0 and C_MUTED or C_TEXT))
+    Shown(b.ul, on)
+    if on then Solid(b.ul, unpack(b.key == "boss" and C_ACCENT or FAC_INK[b.key == "mine" and MyFaction() or otherFac])) end
   end
-  -- (0.46.0) 전체 보기에는 끝낸 뒤 이어지는 퀘스트를 맨 뒤 구역으로 붙임
+  if view.other then filter = "all" end
+  -- (0.46.0) 전체 보기에는 끝낸 뒤 이어지는 퀘스트를 맨 뒤 구역으로 붙임 ((0.69.0) 내 진영 탭만)
   local shownRows = rows
-  if filter == "all" then
+  if filter == "all" and not view.other then
     local fr = FollowRows(d, rows)
     if #fr > 0 then
       shownRows = {}
@@ -1078,18 +1250,21 @@ RenderRight = function()
       for _, it in ipairs(fr) do shownRows[#shownRows + 1] = it end
     end
   end
-  list = DisplayList(d, shownRows, filter)
+  list = DisplayList(d, shownRows, filter, view.wait)
   local maxOff = math.max(0, #list - 1)
   if offset > maxOff then offset = maxOff end
   if offset < 0 then offset = 0 end
-  local y, shown = LIST_TOP, 0
+  local y, shown, full = LIST_TOP, 0, false
   for i = 1, POOL do
     local row = win.right[i]
     local it = list[i + offset]
-    if it and y - (it.section and SEC_H or QROW_H) >= LIST_BOTTOM then
+    -- (0.69.0) 카드 높이가 줄마다 달라서 먼저 그려 보고 자리를 봄. 넘치면 이 줄부터 숨김
+    local h = it and not full and LayoutQuestRow(row, it, level, d.key, d)
+    if h and y - h + (it.section and 0 or CARD_GAP) < LIST_BOTTOM then full = true end
+    if h and not full then
       row:ClearAllPoints()
       row:SetPoint("TOPLEFT", win, "TOPLEFT", LEFT_W + 8, y)
-      y = y - LayoutQuestRow(row, it, level, d.key, d)
+      y = y - h
       row:Show()
       shown = shown + 1
     else
@@ -1097,7 +1272,8 @@ RenderRight = function()
       row:Hide()
     end
   end
-  win.empty:SetText(#rows == 0 and (total > 0 and "이 필터에 맞는 퀘스트가 없습니다." or "이 던전에서 내가 받을 퀘스트가 없습니다.") or "")
+  win.empty:SetText(#rows == 0 and (view.other and "상대 진영이 받을 던전 퀘스트가 없습니다."
+    or total > 0 and "이 필터에 맞는 퀘스트가 없습니다." or "이 던전에서 내가 받을 퀘스트가 없습니다.") or "")
   local more = #list > shown
   win.more:SetText(more and string.format("%d~%d / %d줄 · 마우스 휠로 넘김", offset + 1, offset + shown, #list) or "")
 end
@@ -1163,7 +1339,16 @@ local function QuestTip(self)
   if cq and cq.pz and (a == "EC" or a == "IC") then
     GameTooltip:AddLine("선행 퀘스트 시작 지역: " .. ZoneName(cq.pz), C_TEXT[1], C_TEXT[2], C_TEXT[3], true)
   end
-  if cq and cq.vs and VS_TEXT[cq.vs] then GameTooltip:AddLine("검증: " .. VS_TEXT[cq.vs], C_MUTED[1], C_MUTED[2], C_MUTED[3], true) end
+  local ce = it.cls -- (0.68.0) 분류·검증 자료가 있으면 그것을, 없으면 예전 vs 칸
+  if ce then
+    GameTooltip:AddLine("분류: " .. (CLS_TEXT[ce.c] or ce.c) .. " · 검증: " .. (GRADE_TEXT[ce.v] or ce.v), C_MUTED[1], C_MUTED[2], C_MUTED[3], true)
+    local src = {}
+    for ch in tostring(ce.s or ""):gmatch(".") do src[#src + 1] = SRC_NAME[ch] or ch end
+    GameTooltip:AddLine("근거: " .. table.concat(src, ", ") .. (ce.d and string.format(" · 확인 %d-%02d-%02d", math.floor(ce.d / 10000), math.floor(ce.d / 100) % 100, ce.d % 100) or ""),
+      C_MUTED[1], C_MUTED[2], C_MUTED[3], true)
+    if ce.why then GameTooltip:AddLine("검증 대기 이유: " .. ce.why, S.INK.warn[1], S.INK.warn[2], S.INK.warn[3], true) end
+    if ce.nb then GameTooltip:AddLine("예전 자료의 선행은 소개 퀘스트라서 먼저 하지 않아도 받을 수 있습니다.", C_TEXT[1], C_TEXT[2], C_TEXT[3], true) end
+  elseif cq and cq.vs and VS_TEXT[cq.vs] then GameTooltip:AddLine("검증: " .. VS_TEXT[cq.vs], C_MUTED[1], C_MUTED[2], C_MUTED[3], true) end
   if cq and cq.wu then GameTooltip:AddLine("구역 미확인: 이 던전의 모든 구역에 보여 줍니다.", C_MUTED[1], C_MUTED[2], C_MUTED[3], true) end
   local lv = (r and r[F.LVL]) or (cq and cq.lv) or 0
   local mn = (r and r[F.MIN]) or (cq and cq.min) or 0
@@ -1195,9 +1380,13 @@ local function QuestTip(self)
     if cq.t then GameTooltip:AddLine("영어 제목: " .. cq.t, C_MUTED[1], C_MUTED[2], C_MUTED[3], true) end
     GameTooltip:AddLine("좌표 정보가 없습니다.", C_MUTED[1], C_MUTED[2], C_MUTED[3])
   end
+  if it.view then -- (0.69.0) 상대 진영 탭
+    GameTooltip:AddLine("상대 진영 퀘스트: 보기만 합니다 (상태·길 안내 없음)", C_MUTED[1], C_MUTED[2], C_MUTED[3], true)
+  end
   if it.header then
     GameTooltip:AddLine(string.format("연계 %d단계 (첫 단계부터)", #it.chain), C_MUTED[1], C_MUTED[2], C_MUTED[3])
     GameTooltip:AddLine("클릭: 연계 펼치기/접기", C_ACCENT[1], C_ACCENT[2], C_ACCENT[3])
+  elseif it.view or it.acc == "W" then -- 길 안내 안 함
   elseif (it.state == "accepted" or it.state == "complete") and turn then
     GameTooltip:AddLine("클릭: 제출하는 곳으로 길 안내", C_ACCENT[1], C_ACCENT[2], C_ACCENT[3])
   elseif it.state ~= "done" and s then
@@ -1399,30 +1588,35 @@ local function Build()
   win.bar:SetPoint("TOPLEFT", rx, -130) win.bar:SetHeight(3)
   Solid(win.bar, C_ACCENT[1], C_ACCENT[2], C_ACCENT[3], 1)
   -- (0.37.0) 수락 위치 필터 [전체][외부][내부] → (0.43.0) 밑줄 탭
+  -- (0.69.0) [내 진영][상대 진영][보스별]: 진영 탭 밑줄은 진영 색, 보스별은 오른쪽 끝
   win.filters = {}
   for i, fdef in ipairs(FILTERS) do
     local b = CreateFrame("Button", nil, win)
-    b:SetSize(64, 20)
-    b:SetPoint("TOPLEFT", rx - 4 + (i - 1) * 66, -136)
+    b:SetSize(i == 3 and 76 or 104, 20)
+    if i == 3 then b:SetPoint("TOPRIGHT", win, "TOPRIGHT", -10, -136)
+    else b:SetPoint("TOPLEFT", rx - 4 + (i - 1) * 108, -136) end
     b.key, b.label = fdef[1], fdef[2]
     b.t = SetF(b:CreateFontString(nil, "OVERLAY"), 11, true)
     b.t:SetPoint("LEFT", 4, 0)
     b.t:SetText(fdef[2])
     b.ul = b:CreateTexture(nil, "ARTWORK")
-    b.ul:SetPoint("BOTTOMLEFT", 4, 0) b.ul:SetPoint("BOTTOMRIGHT", b.t, "BOTTOMRIGHT", 0, -3) b.ul:SetHeight(1)
+    b.ul:SetPoint("BOTTOMLEFT", 4, 0) b.ul:SetPoint("BOTTOMRIGHT", b.t, "BOTTOMRIGHT", 0, -3) b.ul:SetHeight(2)
     Solid(b.ul, C_ACCENT[1], C_ACCENT[2], C_ACCENT[3], 1)
     b:SetScript("OnClick", function(self)
       local db_ = db()
-      if db_ then db_.dungeonFilter = self.key end
+      if self.key == "other" then view.other = true
+      else
+        view.other = false
+        if db_ then db_.dungeonFilter = self.key == "boss" and "boss" or "all" end
+      end
       offset = 0
       RenderRight()
     end)
     b:SetScript("OnEnter", function(self)
       GameTooltip:SetOwner(self, "ANCHOR_TOP")
-      GameTooltip:AddLine(self.key == "ext" and "던전 밖에서 받는 퀘스트만 (밖에서 받기·밖에서 연계)"
-        or self.key == "int" and "던전 안에서 받는 퀘스트만 (안에서 받기·안에서 연계)"
+      GameTooltip:AddLine(self.key == "other" and "상대 진영 던전 퀘스트 보기 (상태·길 안내 없음, 창을 닫으면 내 진영으로)"
         or self.key == "boss" and "보스 순서대로 묶어 보기 (숫자 = 보스와 연결된 퀘스트)"
-        or "모든 퀘스트 + 끝낸 뒤 이어지는 퀘스트", 1, 1, 1, true)
+        or "내가 받을 수 있는 던전 퀘스트 + 끝낸 뒤 이어지는 퀘스트", 1, 1, 1, true)
       GameTooltip:Show()
     end)
     b:SetScript("OnLeave", function() GameTooltip:Hide() end)
@@ -1440,16 +1634,39 @@ local function Build()
     row.hl:SetAllPoints()
     Solid(row.hl, 1, 1, 1, 0.05)
     row.hl:Hide()
+    -- (0.69.0) 카드 상자: 바탕 + 테두리 4줄(줄 자체의 무늬라서 글자보다 아래에 그려짐), 마우스를 올리면 바탕이 밝아짐
+    row.card = row:CreateTexture(nil, "BACKGROUND")
+    Solid(row.card, 1, 1, 1, 0.035)
+    row.edge = {}
+    for k = 1, 4 do
+      local e = row:CreateTexture(nil, "BORDER")
+      Solid(e, 1, 1, 1, 0.09)
+      e:SetPoint(k == 2 and "BOTTOMLEFT" or "TOPLEFT", row.card, k == 2 and "BOTTOMLEFT" or "TOPLEFT")
+      if k <= 2 then e:SetPoint(k == 2 and "BOTTOMRIGHT" or "TOPRIGHT", row.card, k == 2 and "BOTTOMRIGHT" or "TOPRIGHT") e:SetHeight(1)
+      else
+        e:ClearAllPoints()
+        e:SetPoint(k == 3 and "TOPLEFT" or "TOPRIGHT", row.card, k == 3 and "TOPLEFT" or "TOPRIGHT")
+        e:SetPoint(k == 3 and "BOTTOMLEFT" or "BOTTOMRIGHT", row.card, k == 3 and "BOTTOMLEFT" or "BOTTOMRIGHT")
+        e:SetWidth(1)
+      end
+      row.edge[k] = e
+    end
+    row.card:Hide()
+    for _, e in ipairs(row.edge) do e:Hide() end
     row.cap = SetF(row:CreateFontString(nil, "OVERLAY"), 11)
     row.cap:SetPoint("BOTTOMLEFT", row, "BOTTOMLEFT", 6, 4)
     Ink(row.cap, S.INK.label)
-    row.title = SetF(row:CreateFontString(nil, "OVERLAY"), 12)
+    row.title = SetF(row:CreateFontString(nil, "OVERLAY"), 12, true)
     row.title:SetJustifyH("LEFT")
     row.title:SetWordWrap(false)
     row.sub = SetF(row:CreateFontString(nil, "OVERLAY"), 11)
     row.sub:SetJustifyH("LEFT")
     row.sub:SetWordWrap(false)
     Ink(row.sub, C_MUTED)
+    row.sub3 = SetF(row:CreateFontString(nil, "OVERLAY"), 11) -- (0.69.0) 카드 셋째 줄 (연계·선행)
+    row.sub3:SetJustifyH("LEFT")
+    row.sub3:SetWordWrap(false)
+    row.sub3:Hide()
     row.strike = row:CreateTexture(nil, "OVERLAY")
     row.strike:SetHeight(1)
     Solid(row.strike, 0.75, 0.75, 0.75, 0.9)
@@ -1462,7 +1679,13 @@ local function Build()
     row:SetScript("OnMouseWheel", function(_, dlt) ScrollRight(dlt) end)
     row:SetScript("OnClick", function(self)
       local it = self.item
+      if it and it.wait then -- (0.69.0) 검증 대기 구역 제목: 펼치기/접기
+        view.wait = not view.wait
+        RenderRight()
+        return
+      end
       if not it or it.section then return end
+      if it.view and not it.header then return end -- (0.69.0) 상대 진영 탭은 보기만
       if it.header then
         local k = sel .. ":" .. it.id
         expanded[k] = not expanded[k]
@@ -1470,15 +1693,17 @@ local function Build()
       elseif it.state == "accepted" or it.state == "complete" then
         -- (0.46.0) 받은 퀘스트는 제출 NPC로
         if not SetForcedTurnIn(it.id) then Print("이 퀘스트는 제출 위치 정보가 없습니다.") end
-      elseif it.state ~= "done" then
+      elseif it.state ~= "done" and it.acc ~= "W" then
         if not SetForcedTo(it.id) then Print("이 퀘스트는 길 안내할 위치 정보가 없습니다.") end
       end
     end)
     row:SetScript("OnEnter", function(self)
-      if self.item and not self.item.section then row.hl:Show() end
+      local it = self.item
+      if it and row.card:IsShown() then Solid(row.card, 1, 1, 1, 0.08)
+      elseif it and (not it.section or it.wait) then row.hl:Show() end
       QuestTip(self)
     end)
-    row:SetScript("OnLeave", function() row.hl:Hide() GameTooltip:Hide() end)
+    row:SetScript("OnLeave", function() row.hl:Hide() Solid(row.card, 1, 1, 1, 0.035) GameTooltip:Hide() end)
     row:Hide()
     win.right[i] = row
   end
@@ -1505,7 +1730,7 @@ local function Build()
   src:SetWordWrap(false)
   Ink(src, C_MUTED)
   src:SetText(SRC_LINE)
-  win:SetScript("OnHide", function() expanded = {} end)
+  win:SetScript("OnHide", function() expanded = {} view.other = false view.wait = false end) -- (0.69.0) 탭·검증 대기도 처음으로
   win:Hide()
 end
 
@@ -1641,7 +1866,9 @@ KQG.DungeonOfQuest = function(id)
     qDungeon = {}
     for _, d in ipairs(DD) do
       for _, cq in ipairs(d.q or {}) do
-        if qDungeon[cq.id] == nil then qDungeon[cq.id] = d end
+        -- (0.68.0) 빠진 줄(D)·검증 대기는 그 던전 퀘스트로 답하지 않음
+        local e = Cls(d, cq.id)
+        if qDungeon[cq.id] == nil and not IsDrop(e) and not IsWait(e) then qDungeon[cq.id] = d end
       end
     end
   end
