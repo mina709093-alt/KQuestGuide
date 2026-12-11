@@ -3803,6 +3803,8 @@ SlashCmdList["KQG"] = function(msg)
       .. (Guide.computeMs and string.format(" / 계산 %.1fms", Guide.computeMs) or ""))
     if KQG.ActiveDebug then pcall(KQG.ActiveDebug) end
     if KQG.FlowDebug then pcall(KQG.FlowDebug) end
+  elseif KQG.WhyCommand and KQG.WhyCommand(msg) then
+    -- (0.67.0) /kqg 왜 [n] · 이유 [n] (Why.lua)
   elseif KQG.ClassCommand and KQG.ClassCommand(msg) then
     -- (0.63.0) /kqg 직업 [번호·보류 번호·되돌리기] (ClassQuest.lua)
   elseif KQG.ActiveCommand and KQG.ActiveCommand(msg) then

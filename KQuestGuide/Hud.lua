@@ -244,6 +244,12 @@ local function Build(f, ctx)
       GameTooltip:SetOwner(b, "ANCHOR_LEFT")
       GameTooltip:AddLine(ctx.title(b.step))
       GameTooltip:AddLine(ctx.where(b.step), 0.8, 0.8, 0.8, true)
+      if K.WhyLines then   -- (0.67.0) 안내 이유 두 줄 (Why.lua)
+        local ok, w = pcall(K.WhyLines, b.step, 2)
+        if ok and type(w) == "table" then
+          for _, s in ipairs(w) do GameTooltip:AddLine(s, 0.7, 0.85, 1, true) end
+        end
+      end
       GameTooltip:AddLine("누르면 이 단계를 먼저 합니다", INK.off[1], INK.off[2], INK.off[3])
       GameTooltip:Show()
     end
