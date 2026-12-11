@@ -2,6 +2,9 @@
 if not SangsuPack or not SangsuPack.RegisterChangelog then return end
 
 SangsuPack:RegisterChangelog("KQuestGuide", {
+  { ver = "0.66.5",
+    "11월 19일 게임 패치 뒤 서버 이름이 빈 글로 나와서 캐릭터별 기록(레벨 기록·던전 알림·책·직업 퀘스트·진행 기록)이 예전 기록과 따로 쌓이던 문제를 고쳤습니다. 접속할 때 한 번, 예전 기록을 지금 기록의 빈 칸에 채웁니다. 예전 기록은 지우지 않습니다.",
+  },
   { ver = "0.66.4",
     "이름표 위 퀘스트 시작 아이템 아이콘에서 마우스를 뗄 때 DaylightUI_Tooltip과 함께 나던 \"Can't measure restricted regions\" 오류를 고쳤습니다. 아이콘 툴팁은 이제 아이콘 오른쪽 대신 마우스 옆에 뜹니다.",
   },
