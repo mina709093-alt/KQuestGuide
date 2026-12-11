@@ -2,6 +2,9 @@
 if not SangsuPack or not SangsuPack.RegisterChangelog then return end
 
 SangsuPack:RegisterChangelog("KQuestGuide", {
+  { ver = "0.66.4",
+    "이름표 위 퀘스트 시작 아이템 아이콘에서 마우스를 뗄 때 DaylightUI_Tooltip과 함께 나던 \"Can't measure restricted regions\" 오류를 고쳤습니다. 아이콘 툴팁은 이제 아이콘 오른쪽 대신 마우스 옆에 뜹니다.",
+  },
   { ver = "0.66.3",
     "12월 11일 취합 데이터 반영: 수집 퀘스트 217→237, 제출 위치 59→60, 목표 위치 238→269",
     "목표 위치 보정(진행 기록에서 목표가 실제로 오른 곳): 퀘스트 6→11개, 목표 7→12개",

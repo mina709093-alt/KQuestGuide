@@ -246,7 +246,9 @@ local function IconTip(self)
   local it = self.item
   if not (it and GameTooltip and GameTooltip.SetOwner) then return end
   local e = ITEM[it] or {}
-  GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+  -- (0.66.4) 주인은 아이콘이 아니라 UIParent(마우스 옆에 띄움). 아이콘은 이름표에 붙어 크기를 잴 수 없는 영역이라,
+  -- 주인이 아이콘이면 툴팁이 닫힐 때 다른 애드온(DaylightUI_Tooltip)이 부르는 IsMouseOver가 막혀 오류가 났습니다.
+  GameTooltip:SetOwner(UIParent, "ANCHOR_CURSOR")
   GameTooltip:AddLine(ItemName(it), 1, 1, 1)
   GameTooltip:AddLine("퀘스트 시작: " .. QTitle(e[1]), 1, 0.82, 0)
   if want[it] == "gray" then GameTooltip:AddLine("회색(저레벨) 퀘스트입니다", 0.6, 0.6, 0.6) end
@@ -260,15 +262,16 @@ local function IconTip(self)
   end
   GameTooltip:AddLine("[퀘스트 길잡이] 자료 (Questie)", 0.5, 0.5, 0.5)
   GameTooltip:Show()
+  local tip = GameTooltip
+  tip.kqgIconTip = self   -- 다른 애드온이 툴팁을 다시 쓰면 OnTooltipCleared에서 지워짐
 end
--- (0.58.2) 이 아이콘이 띄운 툴팁만 닫습니다. 이름표는 크기를 잴 수 없는 영역이라, 닫힐 때 주인 위에 마우스가
--- 있는지 보는 다른 애드온(DaylightUI_Tooltip)이 오류를 내지 않게 주인을 UIParent로 바꾼 뒤 닫습니다.
+-- (0.58.2, 0.66.4) 이 아이콘이 띄운 툴팁만 닫습니다. 표시(kqgIconTip)가 이 아이콘이고 주인이 그대로 UIParent일 때만.
 local function IconLeave(self)
   local tip = GameTooltip
-  if not (tip and tip.Hide) then return end
-  local ok, mine = pcall(function() return tip.GetOwner ~= nil and tip:GetOwner() == self end)
+  if not (tip and tip.Hide) or tip.kqgIconTip ~= self then return end
+  tip.kqgIconTip = nil
+  local ok, mine = pcall(function() return tip.GetOwner ~= nil and tip:GetOwner() == UIParent end)
   if not ok or not mine then return end
-  if tip.SetOwner then pcall(tip.SetOwner, tip, UIParent, "ANCHOR_NONE") end
   tip:Hide()
 end
 
@@ -418,7 +421,7 @@ local hooked = false
 if GameTooltip and GameTooltip.HookScript then
   pcall(function()
     GameTooltip:HookScript("OnTooltipSetUnit", function(tt) pcall(UnitTip, tt) end)
-    GameTooltip:HookScript("OnTooltipCleared", function(tt) tt.kqgStarter = nil end)
+    GameTooltip:HookScript("OnTooltipCleared", function(tt) tt.kqgStarter = nil; tt.kqgIconTip = nil end)
     hooked = true
   end)
 end
