@@ -9,11 +9,11 @@ local Q = KQG_DATA or {}
 local MAP = KQG_MAP or {}
 
 -- 퀘스트 데이터 칸 번호
-local F_NAME, F_LVL, F_MIN, F_RACES, F_CLASSES, F_PREG, F_PRES, F_EXCL, F_NEXT, F_ZONE,
-  F_START, F_END, F_TEXT, F_FLAGS, F_PARENT, F_MAXLVL = 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16
+-- (0.71.1) 칸 번호 상수를 표 F 하나로 묶어 메인 청크 지역 변수를 줄였습니다(Lua 5.1 한도 200).
 -- (0.29.0) 안내(브레드크럼) 퀘스트 칸. BreadcrumbData.lua가 채웁니다(QuestieDB 27·28칸).
---   F_BCFOR: 이 퀘스트가 안내하는 퀘스트 번호, F_BCS: 이 퀘스트로 안내하는 퀘스트 번호 목록
-local F_BCFOR, F_BCS = 17, 18
+--   F.BCFOR: 이 퀘스트가 안내하는 퀘스트 번호, F.BCS: 이 퀘스트로 안내하는 퀘스트 번호 목록
+local F = { NAME = 1, LVL = 2, MIN = 3, RACES = 4, CLASSES = 5, PREG = 6, PRES = 7, EXCL = 8, NEXT = 9, ZONE = 10,
+  START = 11, END = 12, TEXT = 13, FLAGS = 14, PARENT = 15, MAXLVL = 16, BCFOR = 17, BCS = 18 }
 
 local db
 local frame, arrow
@@ -273,12 +273,12 @@ local function CanTakeLater(id, level)
   local r = Q[id]
   if not r then return false end
   if db.skipped[id] or (KQG.autoSkip and KQG.autoSkip[id]) or IsDone(id) then return false end
-  if r[F_MAXLVL] and level > r[F_MAXLVL] then return false end
-  if r[F_FLAGS] and math.floor(r[F_FLAGS]) % 2 == 1 then return false end
+  if r[F.MAXLVL] and level > r[F.MAXLVL] then return false end
+  if r[F.FLAGS] and math.floor(r[F.FLAGS]) % 2 == 1 then return false end
   if r.bl and KQG.Hidden(id) then return false end -- (0.31.1) BlockData.lua: 받을 수 없음·닫힌 축제
-  if not Bit(r[F_RACES], playerRaceBit) then return false end
-  if not Bit(r[F_CLASSES], playerClassBit) then return false end
-  local s = r[F_START]
+  if not Bit(r[F.RACES], playerRaceBit) then return false end
+  if not Bit(r[F.CLASSES], playerClassBit) then return false end
+  local s = r[F.START]
   local fr = s and s[7]
   if fr and fr ~= "" and not string.find(fr, playerFaction, 1, true) then return false end
   return true
@@ -310,7 +310,7 @@ local function ChainLeadsToFit(id, level)
   local v = chainCache[key]
   if v == nil then
     v = ChainHas(id, function(n)
-      return CanTakeLater(n, level) and not IsGrayLevel(Q[n][F_LVL], level)
+      return CanTakeLater(n, level) and not IsGrayLevel(Q[n][F.LVL], level)
     end)
     chainCache[key] = v
   end
@@ -321,7 +321,7 @@ end
 local function GrayHidden(id, level)
   if not Hide_Gray() then return false end
   local r = Q[id]
-  if not r or not IsGrayLevel(r[F_LVL], level) then return false end
+  if not r or not IsGrayLevel(r[F.LVL], level) then return false end
   if db.grayChain ~= false and ChainLeadsToFit(id, level) then return false end
   return true
 end
@@ -337,7 +337,7 @@ local function BuildIndex()
     t[#t + 1] = b
   end
   for id, r in pairs(Q) do
-    local s = r[F_START]
+    local s = r[F.START]
     -- (0.38.1) 시작 좌표가 없는(-1, 인스턴스 안) 퀘스트는 수락 안내로 갈 곳이 없으므로 지역 목록에 넣지 않습니다
     --   (Guide 표는 이 함수보다 아래에서 선언되므로 Guide.XY를 쓰지 않고 직접 검사)
     if s and s[3] and type(s[4]) == "number" and type(s[5]) == "number" and s[4] >= 0 and s[5] >= 0 then
@@ -348,11 +348,11 @@ local function BuildIndex()
       end
     end
     -- 연계 색인: 다음 퀘스트와, 이 퀘스트를 선행으로 요구하는 퀘스트
-    if r[F_NEXT] then AddNext(id, r[F_NEXT]) end
-    if r[F_PREG] then for _, p in ipairs(r[F_PREG]) do AddNext(p, id) end end
-    if r[F_PRES] then for _, p in ipairs(r[F_PRES]) do AddNext(p, id) end end
+    if r[F.NEXT] then AddNext(id, r[F.NEXT]) end
+    if r[F.PREG] then for _, p in ipairs(r[F.PREG]) do AddNext(p, id) end end
+    if r[F.PRES] then for _, p in ipairs(r[F.PRES]) do AddNext(p, id) end end
     -- (0.29.0) 안내 퀘스트 -> 안내받는 퀘스트 (회색 안내 퀘스트도 연계 예외로 남기기 위해)
-    if r[F_BCFOR] then AddNext(id, r[F_BCFOR]) end
+    if r[F.BCFOR] then AddNext(id, r[F.BCFOR]) end
   end
   chainCache = {}
 end
@@ -400,27 +400,27 @@ local function Basic(id, level)
   if not r then return false end
   if db.skipped[id] or (KQG.autoSkip and KQG.autoSkip[id]) then return false end   -- (0.57.1) 자동 건너뛰기는 이번 접속 동안만
   if DoneC(id) or inLog[id] then return false end
-  if (r[F_MIN] or 0) > level then return false end
-  if r[F_MAXLVL] and level > r[F_MAXLVL] then return false end
-  if r[F_FLAGS] and math.floor(r[F_FLAGS]) % 2 == 1 then return false end
+  if (r[F.MIN] or 0) > level then return false end
+  if r[F.MAXLVL] and level > r[F.MAXLVL] then return false end
+  if r[F.FLAGS] and math.floor(r[F.FLAGS]) % 2 == 1 then return false end
   if r.bl and KQG.Hidden(id) then return false end -- (0.31.1) BlockData.lua: 받을 수 없음·닫힌 축제
-  if not Bit(r[F_RACES], playerRaceBit) then return false end
-  if not Bit(r[F_CLASSES], playerClassBit) then return false end
-  if r[F_EXCL] then
-    for _, p in ipairs(r[F_EXCL]) do
+  if not Bit(r[F.RACES], playerRaceBit) then return false end
+  if not Bit(r[F.CLASSES], playerClassBit) then return false end
+  if r[F.EXCL] then
+    for _, p in ipairs(r[F.EXCL]) do
       if DoneC(p) or inLog[p] then return false end
     end
   end
-  if r[F_NEXT] and (DoneC(r[F_NEXT]) or inLog[r[F_NEXT]]) then return false end
+  if r[F.NEXT] and (DoneC(r[F.NEXT]) or inLog[r[F.NEXT]]) then return false end
   -- (0.29.0) 안내 퀘스트: 안내하는 퀘스트를 이미 받았거나 끝냈으면 필요 없음 (Questie와 같은 규칙)
-  if r[F_BCFOR] and (DoneC(r[F_BCFOR]) or inLog[r[F_BCFOR]]) then return false end
+  if r[F.BCFOR] and (DoneC(r[F.BCFOR]) or inLog[r[F.BCFOR]]) then return false end
   -- 이 퀘스트로 안내하는 퀘스트를 들고 있으면, 그 퀘스트를 제출하면서 받게 되므로 따로 안내하지 않음
-  if r[F_BCS] then
-    for _, b in ipairs(r[F_BCS]) do
+  if r[F.BCS] then
+    for _, b in ipairs(r[F.BCS]) do
       if inLog[b] then return false end
     end
   end
-  local s = r[F_START]
+  local s = r[F.START]
   if not s or not s[3] then return false end
   local fr = s[7]
   if fr and fr ~= "" and not string.find(fr, playerFaction, 1, true) then return false end
@@ -429,18 +429,18 @@ end
 
 local function PrereqUnmet(r)
   local un = {}
-  if r[F_PREG] then
-    for _, p in ipairs(r[F_PREG]) do
+  if r[F.PREG] then
+    for _, p in ipairs(r[F.PREG]) do
       if not DoneC(p) then un[#un + 1] = p end
     end
   end
-  if r[F_PRES] then
+  if r[F.PRES] then
     local any = false
-    for _, p in ipairs(r[F_PRES]) do
+    for _, p in ipairs(r[F.PRES]) do
       if DoneC(p) then any = true break end
     end
     if not any then
-      for _, p in ipairs(r[F_PRES]) do un[#un + 1] = p end
+      for _, p in ipairs(r[F.PRES]) do un[#un + 1] = p end
     end
   end
   return un
@@ -514,8 +514,8 @@ local function Avail(id, level)
   if not Basic(id, level) then return false end
   local r = Q[id]
   if GrayHidden(id, level) then return false end
-  if (r[F_LVL] or 0) - level > Guide.ACCEPT_ABOVE then return false end -- 너무 높은 레벨은 아직 추천하지 않음
-  if r[F_PARENT] and not inLog[r[F_PARENT]] then return false end
+  if (r[F.LVL] or 0) - level > Guide.ACCEPT_ABOVE then return false end -- 너무 높은 레벨은 아직 추천하지 않음
+  if r[F.PARENT] and not inLog[r[F.PARENT]] then return false end
   return #PrereqUnmet(r) == 0
 end
 
@@ -524,7 +524,7 @@ local function NextChain(id)
   local list, cur, seen = {}, id, {}
   while #list < 8 do
     local r = Q[cur]
-    local nx = r and r[F_NEXT]
+    local nx = r and r[F.NEXT]
     if not nx or seen[nx] or not Q[nx] then break end
     seen[nx] = true
     list[#list + 1] = nx
@@ -536,7 +536,7 @@ end
 local function ChainBonus(id, level)
   local sum = 0
   for _, nx in ipairs(NextChain(id)) do
-    sum = sum + Fit(Q[nx][F_LVL], level) * 0.25
+    sum = sum + Fit(Q[nx][F.LVL], level) * 0.25
   end
   if sum > 1 then sum = 1 end
   return sum
@@ -548,7 +548,7 @@ Guide.chainPos = {}
 function Guide.ChainCost(ch)
   local first = ch and ch[1]
   local r = first and Q[first]
-  local loc = r and (inLog[first] and r[F_END] or r[F_START])
+  local loc = r and (inLog[first] and r[F.END] or r[F.START])
   local mp = loc and loc[3] and UiMapOf(loc[3])
   if not mp then return 1e9 end
   if mp ~= Guide.chainPos.map or not Guide.chainPos.x or not loc[4] then return 100000 end
@@ -564,9 +564,9 @@ local function Backchain(id, level, depth)
   if not Basic(id, level + 12) then return nil end
   local un = PrereqUnmet(r)
   if #un == 0 then return { id } end
-  -- (0.29.0) 반드시 할 선행(F_PREG)은 다 했고 "아무거나 하나"(F_PRES)만 남았으면, 첫 걸음이 가장 가까운 쪽을 고릅니다
+  -- (0.29.0) 반드시 할 선행(F.PREG)은 다 했고 "아무거나 하나"(F.PRES)만 남았으면, 첫 걸음이 가장 가까운 쪽을 고릅니다
   local pregLeft = false
-  for _, p in ipairs(r[F_PREG] or {}) do
+  for _, p in ipairs(r[F.PREG] or {}) do
     if not DoneC(p) then pregLeft = true break end
   end
   if not pregLeft and #un > 1 then
@@ -710,11 +710,11 @@ Guide.prepick = {}
 function Guide.PrepickTake(out, q, level, m, target, tm, why)
   if out[q] or inLog[q] then return end
   local qr = Q[q]
-  local s = qr and qr[F_START]
+  local s = qr and qr[F.START]
   if not (s and s[3] and UiMapOf(s[3]) == m) then return end
   if not Basic(q, level) or #PrereqUnmet(qr) > 0 then return end
-  if qr[F_PARENT] and not inLog[qr[F_PARENT]] then return end
-  if (qr[F_LVL] or 0) - level > Guide.ACCEPT_ABOVE then return end
+  if qr[F.PARENT] and not inLog[qr[F.PARENT]] then return end
+  if (qr[F.LVL] or 0) - level > Guide.ACCEPT_ABOVE then return end
   out[q] = { target = target, map = tm, why = why }
 end
 function Guide.FindPrepick(level, m, zones)
@@ -724,12 +724,12 @@ function Guide.FindPrepick(level, m, zones)
     if tm ~= m then
       for _, id in ipairs(byMap[tm] or {}) do
         local r = Q[id]
-        if Fit(r[F_LVL], level) >= 0.5 and Basic(id, level) then
+        if Fit(r[F.LVL], level) >= 0.5 and Basic(id, level) then
           if #PrereqUnmet(r) > 0 then
             local ch = Backchain(id, level, 0)
             if ch and #ch > 1 then Guide.PrepickTake(out, ch[1], level, m, id, tm, "pre") end
           else
-            for _, b in ipairs(r[F_BCS] or {}) do Guide.PrepickTake(out, b, level, m, id, tm, "bc") end
+            for _, b in ipairs(r[F.BCS] or {}) do Guide.PrepickTake(out, b, level, m, id, tm, "bc") end
           end
         end
       end
@@ -788,7 +788,7 @@ end
 
 local function SortedQuests(ids)
   table.sort(ids, function(a, b)
-    local la, lb = (Q[a] and Q[a][F_LVL]) or 0, (Q[b] and Q[b][F_LVL]) or 0
+    local la, lb = (Q[a] and Q[a][F.LVL]) or 0, (Q[b] and Q[b][F.LVL]) or 0
     if la ~= lb then return la < lb end
     return a < b
   end)
@@ -801,7 +801,7 @@ local function SeqStep(cq)
   if not r or DoneC(cq) then return nil end
   if inLog[cq] then
     if logComplete[cq] then
-      local e = r[F_END]
+      local e = r[F.END]
       if Guide.HasXY(e) then return MkStep("turnin", "COMPLETING_PREREQUISITE_QUEST", "pt" .. cq, { cq }, e) end
     else
       -- (0.38.1) 좌표가 있는 첫 목표 (예전에는 첫 줄만 봐서 인스턴스 안(-1) 목표로 안내할 수 있었음)
@@ -812,12 +812,12 @@ local function SeqStep(cq)
       if row then
         return MkStep("doing", "COMPLETING_PREREQUISITE_QUEST", "pd" .. cq, { cq }, { "q", cq, row[3], row[4], row[5], (row[1] == "e") and "탐험 지점" or row[2], nil })
       end
-      local e = r[F_END]
+      local e = r[F.END]
       if Guide.HasXY(e) then return MkStep("doing", "COMPLETING_PREREQUISITE_QUEST", "pd" .. cq, { cq }, e) end
     end
     return nil
   end
-  local s = r[F_START]
+  local s = r[F.START]
   if Guide.HasXY(s) then return MkStep("accept", "MOVING_TO_QUEST_GIVER", "pa" .. cq, { cq }, s) end
   return nil
 end
@@ -845,7 +845,7 @@ local function FindExternal(level, m)
   -- (0.63.3) 이 지역에 바로 받을 만한 퀘스트가 많으면 아직 다른 지역으로 보내지 않음 (점검 보고서 B-4 1085 헛걸음)
   local here = 0
   for _, id in ipairs(byMap[m] or {}) do
-    if Fit(Q[id][F_LVL], level) >= 0.5 and Avail(id, level) then
+    if Fit(Q[id][F.LVL], level) >= 0.5 and Avail(id, level) then
       here = here + 1
       if here > Guide.EXT_FEW then return nil end
     end
@@ -854,14 +854,14 @@ local function FindExternal(level, m)
   local best, bch, bf
   for _, id in ipairs(byMap[m] or {}) do
     local r = Q[id]
-    local f = Fit(r[F_LVL], level)
+    local f = Fit(r[F.LVL], level)
     if f >= 0.5 and Basic(id, level) and not (db.planSkipExt and db.planSkipExt[id]) then
       local un = PrereqUnmet(r)
       if #un > 0 then
         local ch = Backchain(id, level, 0)
         if ch and #ch > 1 and #ch <= 4 then
           local fq = Q[ch[1]]
-          local fl = inLog[ch[1]] and fq[F_END] or fq[F_START]
+          local fl = inLog[ch[1]] and fq[F.END] or fq[F.START]
           local fm = fl and fl[3] and UiMapOf(fl[3])
           local fc = myCont and Guide.ContinentOf(fm)
           if fm and fm ~= m and not (fc and fc ~= myCont) and (not bf or f > bf) then
@@ -927,7 +927,7 @@ end
 function Guide.PrepickSteps(pp, mp, skip, sx, sy)
   local hubs, list = {}, {}
   for q, info in pairs(pp) do
-    local st = Q[q] and Q[q][F_START]
+    local st = Q[q] and Q[q][F.START]
     if not skip[q] and Guide.HasXY(st) and UiMapOf(st[3]) == mp then
       Guide.prepick[q] = Guide.prepick[q] or info
       local key = "ppacc" .. st[1] .. st[2]
@@ -1017,7 +1017,7 @@ BuildPlan = function(level, m)
       end
     end
     if m ~= t.map or #seq > 0 then
-      local tl = Q[t.qid][F_START]
+      local tl = Q[t.qid][F.START]
       if Guide.HasXY(tl) then
         local rt = MkStep("travel", "RETURNING_TO_TARGET_REGION", "pret" .. t.qid, { t.qid }, tl)
         rt.chain = { target = t.qid, map = t.map, idx = -1, total = chain and (#chain - 1) or 0 }
@@ -1028,7 +1028,7 @@ BuildPlan = function(level, m)
     end
     -- (0.29.0) 돌아온 기준 지역에서 받을 미리 받기 퀘스트 (평소 수락 목록은 이 모드에서 만들지 않으므로)
     if chain then
-      local tl = Q[t.qid][F_START]
+      local tl = Q[t.qid][F.START]
       for _, pg in ipairs(Guide.PrepickSteps(Guide.prepick, m, skip, tl and tl[4], tl and tl[5])) do Add(pg) end
     end
   end
@@ -1041,7 +1041,7 @@ BuildPlan = function(level, m)
       planDeferred[#planDeferred + 1] = qid
     elseif logComplete[qid] then
       local r = Q[qid]
-      local e = r and r[F_END]
+      local e = r and r[F.END]
       -- 이 서버가 알려주는 실제 제출 위치를 우선 사용 (데이터의 NPC가 다를 수 있음)
       local cm, cx, cy = ClientTurnPoint(qid, m)
       local loc, key
@@ -1077,7 +1077,7 @@ BuildPlan = function(level, m)
     for _, id in ipairs(byMap[m] or {}) do
       -- 목록(Compute 3번)과 같은 조건(Avail)으로 받을 퀘스트를 고릅니다. (0.29.0) 미리 받기 퀘스트도 넣습니다
       if Avail(id, level) or Guide.prepick[id] then
-        local st = Q[id][F_START]
+        local st = Q[id][F.START]
         local key = "acc" .. st[1] .. st[2]
         local g = hubs[key]
         if not g then
@@ -1093,7 +1093,7 @@ BuildPlan = function(level, m)
       SortedQuests(g.quests)
       local easy = g.prepick and true or false   -- 미리 받기는 뒤로 미루지 않음
       for _, id in ipairs(g.quests) do
-        if (Q[id][F_LVL] or 0) - level < Guide.HARD_ABOVE then easy = true end
+        if (Q[id][F.LVL] or 0) - level < Guide.HARD_ABOVE then easy = true end
       end
       g.hardOnly = not easy
     end
@@ -1159,7 +1159,7 @@ BuildPlan = function(level, m)
         if okN and type(alt) == "table" then pts = alt end
       end
       if #pts > 0 then
-        local ql = r[F_LVL] or 0
+        local ql = r[F.LVL] or 0
         local hard = (ql - level >= Guide.HARD_ABOVE) or logElite[qid]
         if KQG.PartyActive and KQG.PartyActive() then hard = false end
         if (hard and not (db.planForce and db.planForce[qid])) or (KQG.IsExtra and KQG.IsExtra(qid)) then
@@ -1181,8 +1181,8 @@ BuildPlan = function(level, m)
     local partyAct = KQG.PartyActive and KQG.PartyActive()
     local okL, out = pcall(KQG.LinePlan, {
       m = m, px = px, py = py, hubs = hubList, turns = turnList, items = items,
-      Q = Q, OBJ = OBJ, F_END = F_END, inLog = inLog, logComplete = logComplete,
-      hard = function(q) return not partyAct and ((Q[q] and Q[q][F_LVL]) or 0) - level >= Guide.HARD_ABOVE end,
+      Q = Q, OBJ = OBJ, F_END = F.END, inLog = inLog, logComplete = logComplete,
+      hard = function(q) return not partyAct and ((Q[q] and Q[q][F.LVL]) or 0) - level >= Guide.HARD_ABOVE end,
       dist = MapDist, mapOf = UiMapOf, xy = Guide.XY, mk = MkStep, sortQ = SortedQuests,
     })
     if okL and type(out) == "table" then
@@ -1250,7 +1250,7 @@ BuildPlan = function(level, m)
   for ci, g in ipairs(cl) do
     local tg, tOrder = {}, {}
     for _, qid in ipairs(g.quests) do
-      local e = Q[qid][F_END]
+      local e = Q[qid][F.END]
       if Guide.HasXY(e) and UiMapOf(e[3]) == m then
         local key = "t" .. e[1] .. e[2] .. "@" .. ci
         local x = tg[key]
@@ -1315,12 +1315,12 @@ BuildPlan = function(level, m)
       local bestq, bf2
       for _, id in ipairs(byMap[target] or {}) do
         if Avail(id, level) then
-          local f = Fit(Q[id][F_LVL], level)
+          local f = Fit(Q[id][F.LVL], level)
           if not bf2 or f > bf2 then bestq, bf2 = id, f end
         end
       end
       if bestq then
-        local g = MkStep("travel", "MOVING_TO_NEXT_REGION", "region" .. target, { bestq }, Q[bestq][F_START])
+        local g = MkStep("travel", "MOVING_TO_NEXT_REGION", "region" .. target, { bestq }, Q[bestq][F.START])
         g.title = "|cfff2b851[다음 지역]|r " .. MapName(target) .. "(으)로 이동"
         g.where = "이 지역의 퀘스트를 모두 마쳤습니다." .. (pending > 0 and (" (진행 중 퀘스트 " .. pending .. "개는 다른 지역에서 제출/수행)") or "")
           .. " " .. Guide.Travel("교통수단 정보가 없어 직접 이동하세요.")
@@ -1411,7 +1411,7 @@ local function Compute()
     local r = Q[qid]
     if r then
       local maps = {}
-      local e = r[F_END]
+      local e = r[F.END]
       if e and e[3] and UiMapOf(e[3]) then maps[UiMapOf(e[3])] = true end
       if OBJ[qid] then
         for _, o in ipairs(OBJ[qid]) do
@@ -1425,7 +1425,7 @@ local function Compute()
   local function ZoneWork(mp)
     local sc, good, chains = 0, 0, 0
     for _, id in ipairs(byMap[mp] or {}) do
-      local f = Fit(Q[id][F_LVL], level)
+      local f = Fit(Q[id][F.LVL], level)
       if f >= 0.5 and Avail(id, level) then
         sc = sc + f
         good = good + 1
@@ -1456,8 +1456,8 @@ local function Compute()
     local sum, n = 0, 0
     for _, id in ipairs(byMap[m] or {}) do
       local r = Q[id]
-      if (r[F_LVL] or 0) > 0 and Bit(r[F_RACES], playerRaceBit) and Bit(r[F_CLASSES], playerClassBit) then
-        sum = sum + r[F_LVL]
+      if (r[F.LVL] or 0) > 0 and Bit(r[F.RACES], playerRaceBit) and Bit(r[F.CLASSES], playerClassBit) then
+        sum = sum + r[F.LVL]
         n = n + 1
       end
     end
@@ -1489,7 +1489,7 @@ local function Compute()
   for qid in pairs(inLog) do
     local r = Q[qid]
     if r then
-      local e = r[F_END]
+      local e = r[F.END]
       if logComplete[qid] and Guide.HasXY(e) then
         local em = UiMapOf(e[3])
         if em and (not m or em == m) then
@@ -1515,7 +1515,7 @@ local function Compute()
           end
         end
         if not best then
-          local endMap = r[F_END] and r[F_END][3] and UiMapOf(r[F_END][3])
+          local endMap = r[F.END] and r[F.END][3] and UiMapOf(r[F.END][3])
           if not OBJ[qid] or not endMap or endMap == m then table.insert(noloc, qid) end
         end
         if best then
@@ -1538,7 +1538,7 @@ local function Compute()
       for _, id in ipairs(byMap[mp] or {}) do
         if Avail(id, level) then
           local r = Q[id]
-          local s = r[F_START]
+          local s = r[F.START]
           local key = "a" .. s[1] .. s[2]
           local g = hubs[key]
           if not g then
@@ -1558,12 +1558,12 @@ local function Compute()
       local bestFit, bestChain, bestTier = 0, 0, 4
       for _, id in ipairs(g.quests) do
         local r = Q[id]
-        local f = Fit(r[F_LVL], level)
+        local f = Fit(r[F.LVL], level)
         if f > bestFit then bestFit = f end
         local cb = ChainBonus(id, level)
         if cb > bestChain then bestChain = cb end
         -- 추천 우선순위: 2=새로 받을 적정 레벨 퀘스트, 3=이어지는 체인(선행을 마친 후속), 4=그 밖의 연계 퀘스트
-        local hasPre = (r[F_PREG] and #r[F_PREG] > 0) or (r[F_PRES] and #r[F_PRES] > 0)
+        local hasPre = (r[F.PREG] and #r[F.PREG] > 0) or (r[F.PRES] and #r[F.PRES] > 0)
         local tier = 4
         if f >= 0.5 then tier = hasPre and 3 or 2 end
         if tier < bestTier then bestTier = tier end
@@ -1581,7 +1581,7 @@ local function Compute()
       end
       if d then g.score = g.score - math.min(d, 3000) / 100 end
       table.sort(g.quests, function(a, b2)
-        local la, lb = Q[a][F_LVL] or 0, Q[b2][F_LVL] or 0
+        local la, lb = Q[a][F.LVL] or 0, Q[b2][F.LVL] or 0
         if la ~= lb then return la < lb end
         return a < b2
       end)
@@ -1597,11 +1597,11 @@ local function Compute()
   local cand = {}
   for _, id in ipairs(m and byMap[m] or {}) do
     local r = Q[id]
-    if Basic(id, level) and Fit(r[F_LVL], level) >= 0.5 and #PrereqUnmet(r) > 0 then
+    if Basic(id, level) and Fit(r[F.LVL], level) >= 0.5 and #PrereqUnmet(r) > 0 then
       cand[#cand + 1] = id
     end
   end
-  table.sort(cand, function(a, b2) return Fit(Q[a][F_LVL], level) > Fit(Q[b2][F_LVL], level) end)
+  table.sort(cand, function(a, b2) return Fit(Q[a][F.LVL], level) > Fit(Q[b2][F.LVL], level) end)
   for _, id in ipairs(cand) do
     if #locked >= 3 then break end
     local ch = Backchain(id, level, 0)
@@ -1610,7 +1610,7 @@ local function Compute()
       if not seenStart[first] then
         seenStart[first] = true
         local fr = Q[first]
-        local where = fr[F_START] and fr[F_START][3] and UiMapOf(fr[F_START][3])
+        local where = fr[F.START] and fr[F.START][3] and UiMapOf(fr[F.START][3])
         table.insert(locked, { quest = id, chain = ch, first = first, map = where })
       end
     end
@@ -1725,9 +1725,9 @@ QName = function(id)
     end
     return "퀘스트 " .. id
   end
-  local lv = r[F_LVL]
-  if lv and lv > 0 then return r[F_NAME] .. " (Lv" .. lv .. ")" end
-  return r[F_NAME]
+  local lv = r[F.LVL]
+  if lv and lv > 0 then return r[F.NAME] .. " (Lv" .. lv .. ")" end
+  return r[F.NAME]
 end
 
 local function Coord(loc)
@@ -1738,7 +1738,7 @@ local function StepTitle(g)
   -- (0.33.0) 파티 모드: 이 단계가 필요한 파티원 이름 (KQG.PartyNeed가 g.need에 넣음)
   local need = (g.need and g.need ~= "") and (" |cff7db8ff필요: " .. g.need .. "|r") or ""
   if g.title then return g.title .. need end
-  local first = Q[g.quests[1]] or { [F_NAME] = QName(g.quests[1]) }
+  local first = Q[g.quests[1]] or { [F.NAME] = QName(g.quests[1]) }
   local more = #g.quests - 1
   local tag
   if g.kind == "turnin" then tag = "|cff8cd98c[제출]|r "
@@ -1747,7 +1747,7 @@ local function StepTitle(g)
   if g.chain then tag = tag .. "|cff7db8ff[연계]|r " end
   if g.prepick then tag = tag .. "|cffb8b3a8[미리 받기]|r " end
   if g.planned then tag = tag .. "|cffc2b59e(수락 후)|r " end   -- (0.39.0) 아직 안 받은 퀘스트의 목표·제출
-  local t = tag .. first[F_NAME]
+  local t = tag .. first[F.NAME]
   if more > 0 then t = t .. " 외 " .. more .. "개" end
   for _, id in ipairs(g.quests) do
     if logElite[id] then t = t .. " |cfff2b851[정예]|r" break end
@@ -1798,10 +1798,10 @@ local function NextLine(g)
   if not g or not g.quests[1] then return nil end
   local r = Q[g.quests[1]]
   if not r then return nil end
-  local nx = r[F_NEXT]
+  local nx = r[F.NEXT]
   if not nx or not Q[nx] then return nil end
   local nr = Q[nx]
-  local s = nr[F_START]
+  local s = nr[F.START]
   local where = ""
   if s and s[6] then where = " - " .. s[6] end
   local mp = s and s[3] and UiMapOf(s[3])
@@ -2292,7 +2292,7 @@ local function Refresh()
     if qid then
       row.qid = qid
       local extra = KQG.IsExtra and KQG.IsExtra(qid)
-      row.text:SetText((extra and "|cffc2b59e[따로]|r " or "|cffc2b59e[보류]|r ") .. QName(qid) .. " (Lv" .. tostring(Q[qid] and Q[qid][F_LVL] or "?") .. ")" .. (logElite[qid] and " |cfff2b851[정예]|r" or ""))
+      row.text:SetText((extra and "|cffc2b59e[따로]|r " or "|cffc2b59e[보류]|r ") .. QName(qid) .. " (Lv" .. tostring(Q[qid] and Q[qid][F.LVL] or "?") .. ")" .. (logElite[qid] and " |cfff2b851[정예]|r" or ""))
       row.sub:SetText(extra and ("따로 받은 퀘스트  누르면 동선에 넣음")
         or (logElite[qid] and "|cfff2b851정예 퀘스트 (파티 진행 필수)|r  누르면 지금 진행" or "레벨이 오른 뒤 권장  누르면 지금 진행"))
     else
@@ -2307,10 +2307,10 @@ local function Refresh()
     if L then
       row.L = L
       local fr = Q[L.first]
-      local st0 = fr and fr[F_START]
+      local st0 = fr and fr[F.START]
       local nm = st0 and st0[6] or "?"
       local zn = L.map and (" / " .. MapName(L.map)) or ""
-      row.text:SetText("|cff7db8ff[선행]|r " .. QName(L.quest) .. " (Lv" .. tostring(Q[L.quest][F_LVL] or "?") .. ")")
+      row.text:SetText("|cff7db8ff[선행]|r " .. QName(L.quest) .. " (Lv" .. tostring(Q[L.quest][F.LVL] or "?") .. ")")
       row.sub:SetText("먼저 " .. QName(L.first) .. " (" .. nm .. zn .. ") 외 " .. (#L.chain - 1) .. "단계  누르면 안내")
     else
       row.L = nil
@@ -2509,7 +2509,7 @@ end
 
 local function GoPrereq(L)
   local fr = Q[L.first]
-  local st0 = fr and fr[F_START]
+  local st0 = fr and fr[F.START]
   if not (st0 and st0[3] and UiMapOf(st0[3])) then
     Print("선행 퀘스트의 시작 위치 정보가 없습니다: " .. QName(L.first))
     return
@@ -2966,7 +2966,7 @@ do
     progress = function() return progress end,
     suggestions = function() return suggestions end,
     elite = function(id) return logElite[id] and true or false end,
-    level = function(id) return Q[id] and Q[id][F_LVL] end,
+    level = function(id) return Q[id] and Q[id][F.LVL] end,
     qname = QName,
     mapname = MapName,
     title = StepTitle,
@@ -3451,7 +3451,7 @@ function Guide.Offered(id, titles, ids)
   if ids[id] then return true end
   local names = {}
   local r = Q[id]
-  if r and type(r[F_NAME]) == "string" and r[F_NAME] ~= "" then names[#names + 1] = r[F_NAME] end
+  if r and type(r[F.NAME]) == "string" and r[F.NAME] ~= "" then names[#names + 1] = r[F.NAME] end
   if C_QuestLog and C_QuestLog.GetTitleForQuestID then
     local ok, gt = pcall(C_QuestLog.GetTitleForQuestID, id)
     if ok and type(gt) == "string" and gt ~= "" and not Guide.Secret(gt) then names[#names + 1] = gt end
@@ -3481,7 +3481,7 @@ npcFrame:SetScript("OnEvent", function()
     if g and g.kind == "accept" and g.loc and g.loc[6] == npcName then
       for _, id in ipairs(g.quests) do
         -- 회색 퀘스트는 게임 설정(낮은 레벨 퀘스트 표시)에 따라 대화창에 안 나올 수 있어 건너뛰지 않음
-        local gray = Q[id] and IsGrayLevel(Q[id][F_LVL], level)
+        local gray = Q[id] and IsGrayLevel(Q[id][F.LVL], level)
         -- (0.63.0) 선행이 아직 안 끝난 퀘스트도 건너뛰지 않음: 같은 NPC에게 선행을 먼저 제출하면 그때 나옵니다
         --          (예전에는 제출 직전에 대화창을 열면 다음 퀘스트가 이번 접속 동안 빠졌음, 점검 보고서 B-5 92749)
         local waitPre = Q[id] and #PrereqUnmet(Q[id]) > 0
@@ -3525,9 +3525,9 @@ KQG.Hidden = function(id)
   if b == "e" then return not KQG.EventActive(id) end
   return true
 end
-KQG.F = { NAME = F_NAME, LVL = F_LVL, MIN = F_MIN, RACES = F_RACES, CLASSES = F_CLASSES, PREG = F_PREG, PRES = F_PRES,
-  EXCL = F_EXCL, NEXT = F_NEXT, ZONE = F_ZONE, START = F_START, END = F_END, TEXT = F_TEXT, FLAGS = F_FLAGS,
-  PARENT = F_PARENT, MAXLVL = F_MAXLVL, BCFOR = F_BCFOR, BCS = F_BCS }
+KQG.F = { NAME = F.NAME, LVL = F.LVL, MIN = F.MIN, RACES = F.RACES, CLASSES = F.CLASSES, PREG = F.PREG, PRES = F.PRES,
+  EXCL = F.EXCL, NEXT = F.NEXT, ZONE = F.ZONE, START = F.START, END = F.END, TEXT = F.TEXT, FLAGS = F.FLAGS,
+  PARENT = F.PARENT, MAXLVL = F.MAXLVL, BCFOR = F.BCFOR, BCS = F.BCS }
 KQG.DB = function() return db end
 KQG.IsDone = function(id) return IsDone(id) end
 KQG.InLog = function(id) return inLog[id] and true or false end
@@ -3672,7 +3672,7 @@ SlashCmdList["KQG"] = function(msg)
         n = n + 1
         local r = Q[qid]
         local cm, cx, cy = ClientTurnPoint(qid, curMap)
-        Print("완료 " .. qid .. " " .. QName(qid) .. " / 데이터 " .. (r and "있음" or "없음") .. " / 제출NPC " .. tostring(r and r[F_END] and r[F_END][6])
+        Print("완료 " .. qid .. " " .. QName(qid) .. " / 데이터 " .. (r and "있음" or "없음") .. " / 제출NPC " .. tostring(r and r[F.END] and r[F.END][6])
           .. " / 게임위치 " .. (cm and string.format("%d (%.0f,%.0f)", cm, cx, cy) or "없음"))
       end
     end

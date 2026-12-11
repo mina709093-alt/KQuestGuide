@@ -17,8 +17,16 @@
 --     apply = function(key, payload, who) end,          -- 받은 내용 합치기
 --   })
 --   SangsuData:Changed("KQG")  -- 내 데이터가 늘었을 때 (1분 안에 목록을 다시 알림)
+--
+-- VERSION 2 (2026-12-11): 메시지 형식과 사용법은 1과 같습니다(1과 계속 통신).
+--   - 보내기 결과별 처리: 3·8(한도) 다시 시도(5번까지), 11(잠금) 전투 끝·지역 이동까지 쉼,
+--     5·10(파티·길드 아님) 그 채널 항목만 정리, 그 밖의 오류는 버리고 30초 쉼
+--   - 파티가 깨지거나 바뀌면 옛 파티 채널 항목을 대기열과 요청 목록에서 지움
+--   - 목록·요청·데이터를 버렸으면 2분 뒤 그 채널에 다시 인사해 맞추기를 다시 시작
+--   - 상태 문장에 버린 수·가득 차서 못 넣은 수·마지막 결과
+--   - 1과 같이 로드돼도 1의 남은 틱커가 움직이지 않게 공용 필드 changedAt 대신 changedAt2를 씀
 
-local VERSION = 1
+local VERSION = 2
 
 local SD = _G.SangsuData
 if SD and (SD.version or 0) >= VERSION then return end
@@ -30,6 +38,7 @@ SD.stats = SD.stats or { sent = 0, got = 0, peers = {} }
 
 local PREFIX = "SangsuData"
 local SEND_GAP, THROTTLE_WAIT, ERROR_WAIT = 1.1, 3, 30
+local MAX_TRIES, LOCK_WAIT, RESYNC_WAIT = 5, 60, 120
 local INV_GAP = 10 * 60
 local MAX_LEN = 240
 local MAX_WANT = 300
@@ -50,8 +59,12 @@ end
 ---------------------------------------------------------------------------
 local queue, queued = {}, {}
 local pauseUntil = 0
+local resyncAt = {}   -- 채널 -> 다시 인사할 시각 (버린 메시지가 있을 때)
+SD.stats.dropped = SD.stats.dropped or 0
+SD.stats.full = SD.stats.full or 0
 local function enqueue(msg, ch, dedupe)
-  if not ch or #queue > 800 then return end
+  if not ch then return end
+  if #queue > 800 then SD.stats.full = SD.stats.full + 1 return end
   local k = dedupe and (ch .. dedupe)
   if k then
     if queued[k] then return end
@@ -60,6 +73,36 @@ local function enqueue(msg, ch, dedupe)
   queue[#queue + 1] = { msg = msg, ch = ch, key = k }
 end
 
+local function removeAt(i)
+  local item = table.remove(queue, i)
+  if item and item.key then queued[item.key] = nil end
+  return item
+end
+
+-- 버린 메시지가 목록(I)·요청(Q)·데이터(D)면 그 채널을 RESYNC_WAIT 뒤에 다시 맞춥니다.
+local function dropped(item)
+  SD.stats.dropped = SD.stats.dropped + 1
+  local k = item.msg:sub(1, 1)
+  if (k == "I" or k == "Q" or k == "D") and not resyncAt[item.ch] then
+    resyncAt[item.ch] = GetTime() + RESYNC_WAIT
+  end
+end
+
+local wants = {}   -- token -> { ch, spaces = { name -> { keys, n } } }
+
+-- 그 채널 항목을 대기열과 요청 목록에서 모두 지움 (파티·길드가 아닐 때)
+local function purgeChannel(ch)
+  for i = #queue, 1, -1 do
+    if queue[i].ch == ch then removeAt(i) end
+  end
+  for tok, w in pairs(wants) do
+    if w.ch == ch then wants[tok] = nil end
+  end
+  resyncAt[ch] = nil
+end
+SD.PurgeChannel = purgeChannel   -- 시험·진단용
+
+local lockWait = false
 local pump = CreateFrame("Frame")
 local acc = 0
 pump:SetScript("OnUpdate", function(_, e)
@@ -71,15 +114,25 @@ pump:SetScript("OnUpdate", function(_, e)
   local fn = (C_ChatInfo and C_ChatInfo.SendAddonMessage) or SendAddonMessage
   if not fn then return end
   local ok, res = pcall(fn, PREFIX, item.msg, item.ch)
+  if ok and not (issecret and issecret(res)) then SD.stats.lastResult = res end
   if ok and (res == nil or res == true or res == 0) then
-    table.remove(queue, 1)
-    if item.key then queued[item.key] = nil end
+    removeAt(1)
     SD.stats.sent = SD.stats.sent + 1
-  elseif ok and res == 3 then
+  elseif ok and (res == 3 or res == 8) then
+    -- 한도: 남겨 두고 잠시 쉼. 같은 항목이 계속 막히면 버림
+    item.tries = (item.tries or 0) + 1
+    if item.tries >= MAX_TRIES then removeAt(1) dropped(item) end
     pauseUntil = GetTime() + THROTTLE_WAIT
+  elseif ok and res == 11 then
+    -- 잠금(전투 등): 남겨 두고 전투가 끝나거나 지역을 옮길 때까지(최대 LOCK_WAIT초) 쉼
+    lockWait = true
+    pauseUntil = GetTime() + LOCK_WAIT
+  elseif ok and (res == 5 or res == 10) then
+    -- 파티·길드가 아님: 그 채널 항목만 정리하고 다른 채널은 계속
+    purgeChannel(item.ch)
   else
-    table.remove(queue, 1)
-    if item.key then queued[item.key] = nil end
+    removeAt(1)
+    dropped(item)
     pauseUntil = GetTime() + ERROR_WAIT
   end
 end)
@@ -140,7 +193,7 @@ function SD:Changed(name)
   local p = self.spaces[name]
   if p then p.list = nil end
   self.hashAll = nil
-  self.changedAt = self.changedAt or (GetTime() + 60)
+  self.changedAt2 = self.changedAt2 or (GetTime() + 60)
 end
 
 ---------------------------------------------------------------------------
@@ -177,7 +230,6 @@ end
 ---------------------------------------------------------------------------
 -- 받기
 ---------------------------------------------------------------------------
-local wants = {}   -- token -> { ch, spaces = { name -> { keys, n } } }
 local gotFrom, summaryAt = {}, nil
 
 local function split(msg, n)
@@ -287,17 +339,30 @@ ticker:SetScript("OnUpdate", function(_, e)
     end
     wipe(gotFrom)
   end
-  if SD.changedAt and now >= SD.changedAt then
-    SD.changedAt = nil
+  if SD.changedAt2 and now >= SD.changedAt2 then
+    SD.changedAt2 = nil
     for _, ch in ipairs(channels()) do sendHello(ch, true) end
+  end
+  for ch, at in pairs(resyncAt) do
+    if now >= at then
+      resyncAt[ch] = nil
+      local alive = false
+      for _, c in ipairs(channels()) do if c == ch then alive = true end end
+      if alive then
+        lastInv[ch] = nil
+        sendHello(ch, true)
+      end
+    end
   end
 end)
 
-local lastGroupSize = 0
+local lastGroupSize, lastGroupCh = 0, nil
 local ev = CreateFrame("Frame")
 ev:RegisterEvent("PLAYER_LOGIN")
 ev:RegisterEvent("CHAT_MSG_ADDON")
 ev:RegisterEvent("GROUP_ROSTER_UPDATE")
+ev:RegisterEvent("PLAYER_REGEN_ENABLED")
+ev:RegisterEvent("ZONE_CHANGED_NEW_AREA")
 ev:SetScript("OnEvent", function(_, event, ...)
   if SD.version ~= VERSION then return end   -- 더 새 파일이 대신 동작 중
   if event == "CHAT_MSG_ADDON" then
@@ -306,14 +371,25 @@ ev:SetScript("OnEvent", function(_, event, ...)
     local reg = (C_ChatInfo and C_ChatInfo.RegisterAddonMessagePrefix) or RegisterAddonMessagePrefix
     if reg then pcall(reg, PREFIX) end
     lastGroupSize = GetNumGroupMembers and GetNumGroupMembers() or 0
+    lastGroupCh = groupChannel()
     C_Timer.After(25, function() SD:Hello() end)
   elseif event == "GROUP_ROSTER_UPDATE" then
     local n = GetNumGroupMembers and GetNumGroupMembers() or 0
-    if n > lastGroupSize then
-      local g = groupChannel()
-      if g then C_Timer.After(6, function() sendHello(g, true) end) end
+    local g = groupChannel()
+    -- 파티가 깨지거나 채널이 바뀌면(파티→공격대 등) 옛 채널 항목을 지움
+    if lastGroupCh and lastGroupCh ~= g then
+      purgeChannel(lastGroupCh)
+      lastHello[lastGroupCh], lastInv[lastGroupCh] = nil, nil
     end
-    lastGroupSize = n
+    if g and (n > lastGroupSize or g ~= lastGroupCh) then
+      C_Timer.After(6, function() if groupChannel() == g then sendHello(g, true) end end)
+    end
+    lastGroupSize, lastGroupCh = n, g
+  elseif event == "PLAYER_REGEN_ENABLED" or event == "ZONE_CHANGED_NEW_AREA" then
+    if lockWait then
+      lockWait = false
+      pauseUntil = math.min(pauseUntil, GetTime())
+    end
   end
 end)
 
@@ -322,6 +398,8 @@ function SD:Status()
   for _, p in pairs(self.stats.peers) do if GetTime() - p.at < 3600 then peers = peers + 1 end end
   local mine = 0
   for name in pairs(self.spaces) do mine = mine + #listOf(name) end
-  return format("상수팩 공유: 내 공유 목록 %d건 · 보낸 메시지 %d · 받은 데이터 %d건 · 대기 %d · 최근 1시간 만난 사용자 %d명",
-    mine, self.stats.sent, self.stats.got, #queue, peers)
+  local last = self.stats.lastResult
+  return format("상수팩 공유: 내 공유 목록 %d건 · 보낸 메시지 %d · 받은 데이터 %d건 · 대기 %d · 최근 1시간 만난 사용자 %d명 · 버림 %d · 가득 참 %d · 마지막 결과 %s (공유 모듈 %d)",
+    mine, self.stats.sent, self.stats.got, #queue, peers, self.stats.dropped or 0, self.stats.full or 0,
+    last == nil and "-" or tostring(last), VERSION)
 end

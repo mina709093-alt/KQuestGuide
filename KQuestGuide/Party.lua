@@ -92,7 +92,9 @@ local function InParty()
   return (IsInGroup and IsInGroup()) and true or false
 end
 
+-- (0.71.2) 인스턴스(던전 찾기) 파티는 INSTANCE_CHAT으로 보냅니다(SangsuData·TraceShare와 같은 규칙).
 local function Channel()
+  if IsInGroup and LE_PARTY_CATEGORY_INSTANCE and IsInGroup(LE_PARTY_CATEGORY_INSTANCE) then return "INSTANCE_CHAT" end
   if IsInRaid and IsInRaid() then return "RAID" end
   return "PARTY"
 end
@@ -202,11 +204,22 @@ local function CurMap()
   return m
 end
 
+-- (0.71.2) 퀘스트 수 = 보내는 퀘스트 번호 목록(MyIds)과 같은 집합 KQG.LogSet()의 개수.
+-- 예전에는 옛 전역 GetNumQuestLogEntries만 읽어 이 클라이언트에서 늘 0이었고, 그래서 목록이 길어
+-- 나눠 보낼 때(L 메시지) 받는 쪽이 목록을 지웠다가 다시 채우며 깜빡였습니다.
 local function LogCount()
+  local set = KQG.LogSet and KQG.LogSet()
+  if type(set) == "table" then
+    local n = 0
+    for _ in pairs(set) do n = n + 1 end
+    return n
+  end
   local n = 0
   pcall(function()
-    local _, q = GetNumQuestLogEntries()
-    n = q or 0
+    local CQ = C_QuestLog
+    local f = (CQ and CQ.GetNumQuestLogEntries) or rawget(_G, "GetNumQuestLogEntries")
+    local _, q = f()
+    if type(q) == "number" and not Secret(q) then n = q end
   end)
   return n
 end
