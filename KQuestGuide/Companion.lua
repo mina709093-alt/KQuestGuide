@@ -10,6 +10,8 @@
 --   · (0.66.2) Quest 서비스에 Levels()(레벨 구간 기록 복사본)를 추가만 함. 성장 비서 [레벨] 탭이 읽음
 --   · 안내 흐름(Compute·단계·화살표·SPF·자동 수락)은 바꾸지 않습니다. KQG.Steps()의 결과를 읽기만 합니다.
 --   · 끄기는 아직 지원하지 않습니다(길잡이 전체를 쉬게 하는 일은 따로 단계로). 그래서 코어 설정 창에 [항상]으로 보입니다.
+--   · (0.71.0) 주축이라 계속 [항상](2026-12-11 사용자 결정). 대신 비서 창 카드에 [안내 정지]/[안내 시작] 단추(코어 0.2.1 action)를
+--     붙입니다. 길잡이 창의 같은 단추와 똑같이 db.guideOn(다음 접속 때 기억)을 맞추고 KQG.GuideSet을 부릅니다(새 동작 없음).
 --   · 코어는 PLAYER_LOGIN 때 찾습니다. 코어가 OptionalDeps로 KQuestGuide를 두고 있어서 반대 방향 OptionalDeps는 넣지 않습니다.
 --   · 새 전역·새 저장 칸은 만들지 않습니다. 모든 코어 호출은 pcall.
 ---------------------------------------------------------------------------
@@ -266,6 +268,20 @@ local function openMain()
   if type(f) == "table" and f.SetShown then f:SetShown(not f:IsShown()) end
 end
 
+-- (0.71.0) 비서 창 카드 단추: 길잡이 창 [안내 정지]/[안내 시작]과 같은 일
+local function guideLabel()
+  if type(K.GuideIsOff) ~= "function" then return nil end
+  return K.GuideIsOff() and "안내 시작" or "안내 정지"
+end
+
+local function guideToggle()
+  if type(K.GuideIsOff) ~= "function" or type(K.GuideSet) ~= "function" then return end
+  local off = not K.GuideIsOff()
+  local db = rawget(_G, "KQGDB")
+  if type(db) == "table" then db.guideOn = not off end -- (0.34.5) 다음 접속 때도 이 상태로 시작
+  K.GuideSet(off)
+end
+
 -- (0.70.0) 옛 미니맵 단추: 코어가 "숨김"이면 KQGMinimapButton을 숨기고, 아니면 길잡이 설정(db.mmHide)대로 둡니다.
 --   db 값은 바꾸지 않습니다. 옛 코어(OldMinimapHidden 없음)면 아무것도 안 합니다.
 local function applyMinimap(ac)
@@ -294,6 +310,7 @@ local function connect()
     toggle = false, -- 끄기 미지원: 설정 창에 [항상] (코어 0.1.4. 그보다 옛 코어는 이 칸을 모르고 켬·끔을 보여 주지만 끔이 아무것도 안 함)
     open = openMain, -- (0.70.0) 코어 0.2.0 비서 창 [열기]. 옛 코어는 이 칸을 무시
     slash = "/kqg",
+    action = { label = guideLabel, run = guideToggle }, -- (0.71.0) 코어 0.2.1. 옛 코어는 이 칸을 무시
   })
   if type(ac.AddStatus) == "function" then pcall(ac.AddStatus, MODULE_ID, statusLines, 50) end
   if type(ac.Provide) == "function" then pcall(ac.Provide, "Quest", Service) end
