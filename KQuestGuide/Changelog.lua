@@ -2,6 +2,9 @@
 if not SangsuPack or not SangsuPack.RegisterChangelog then return end
 
 SangsuPack:RegisterChangelog("KQuestGuide", {
+  { ver = "0.72.1",
+    "책 알림 창이 길잡이 화살표와 거리 글자를 덮던 것을 고쳤습니다. 이제 화살표 바로 아래(화살표가 화면 아래쪽이면 위)에 뜹니다.",
+  },
   { ver = "0.72.0",
     "퀘스트 찾기 창이 생겼습니다(/kqg 찾기 [단어]). 퀘스트 이름, 시작·완료 NPC, 지역, 레벨(예: 20-30), 퀘스트 번호로 찾습니다.",
     "고른 퀘스트의 상태(받을 수 있음·진행 중·완료·못 받음)와 못 받는 이유, 선행 사슬, 다음 퀘스트를 보여 줍니다. [길 안내]로 시작 NPC(선행이 남았으면 첫 선행)까지 화살표 안내를 합니다.",

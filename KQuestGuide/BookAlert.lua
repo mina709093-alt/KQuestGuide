@@ -367,10 +367,31 @@ end
 
 local popup
 local popupToken = 0
+
+-- (0.72.1) 알림 창 자리: 길잡이 화살표(KQGArrow, 거리 글자 포함) 바로 아래. 화살표가 화면 아래쪽이면 화살표 위.
+--   예전 TOP -120은 기본 화살표(TOP -160)와 재료 안내 막대(TOP -96)를 덮었습니다(시각 QA 2026-12-11).
+local function PlacePopup(f)
+  local a = rawget(_G, "KQGArrow")
+  f:ClearAllPoints()
+  if not (a and a.GetBottom) then
+    f:SetPoint("TOP", UIParent, "TOP", 0, -240)
+    return "default"
+  end
+  local ok, bottom = pcall(a.GetBottom, a)
+  local h = f:GetHeight() or 132
+  if ok and type(bottom) == "number" and bottom < h + 20 then
+    f:SetPoint("BOTTOM", a, "TOP", 0, 6)
+    return "above"
+  end
+  f:SetPoint("TOP", a, "BOTTOM", 0, -6)
+  return "below"
+end
+
 local function BuildPopup()
   local f = CreateFrame("Frame", "KQGBookAlert", UIParent, "BackdropTemplate")
   f:SetSize(380, 132)
-  f:SetPoint("TOP", 0, -120)
+  f:SetPoint("TOP", UIParent, "TOP", 0, -240)
+  f:SetClampedToScreen(true)
   f:SetFrameStrata("DIALOG")
   if f.SetBackdrop then
     f:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8x8", edgeFile = "Interface\\Buttons\\WHITE8x8", edgeSize = 1 })
@@ -446,6 +467,7 @@ local function ShowPopup(s, dist, more, test)
   local line = PopupLine(s, dist, more)
   popup.text:SetText(line)
   popup.memo:SetText(MemoText(s))
+  popup.place = PlacePopup(popup)
   popup:Show()
   if PlaySound then pcall(PlaySound, SOUNDKIT and SOUNDKIT.RAID_WARNING or 8959) end
   popupToken = popupToken + 1
