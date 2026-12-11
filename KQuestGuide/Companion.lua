@@ -260,6 +260,30 @@ local function statusLines()
   return out
 end
 
+-- (0.70.0) 비서 창(코어 0.2.0): [열기] = 길잡이 창(미니맵 단추 왼쪽 클릭과 같음)
+local function openMain()
+  local f = rawget(_G, "KQGFrame")
+  if type(f) == "table" and f.SetShown then f:SetShown(not f:IsShown()) end
+end
+
+-- (0.70.0) 옛 미니맵 단추: 코어가 "숨김"이면 KQGMinimapButton을 숨기고, 아니면 길잡이 설정(db.mmHide)대로 둡니다.
+--   db 값은 바꾸지 않습니다. 옛 코어(OldMinimapHidden 없음)면 아무것도 안 합니다.
+local function applyMinimap(ac)
+  local b = rawget(_G, "KQGMinimapButton")
+  if type(b) ~= "table" or not b.SetShown then return end
+  local ok, hide = pcall(ac.OldMinimapHidden)
+  if ok and hide == true then b:Hide() return end
+  local db = K.DB and K.DB()
+  b:SetShown(not (type(db) == "table" and db.mmHide))
+end
+
+local function watchMinimap(ac)
+  if type(ac.OldMinimapHidden) ~= "function" then return end
+  pcall(applyMinimap, ac)
+  if type(ac.Subscribe) == "function" then pcall(ac.Subscribe, "OLD_MINIMAP_CHANGED", function() applyMinimap(ac) end) end
+  if C_Timer and C_Timer.After then C_Timer.After(1, function() pcall(applyMinimap, ac) end) end
+end
+
 local function connect()
   local ac = core()
   if not ac then return end
@@ -268,9 +292,12 @@ local function connect()
     kind = "pillar",
     addon = "KQuestGuide",
     toggle = false, -- 끄기 미지원: 설정 창에 [항상] (코어 0.1.4. 그보다 옛 코어는 이 칸을 모르고 켬·끔을 보여 주지만 끔이 아무것도 안 함)
+    open = openMain, -- (0.70.0) 코어 0.2.0 비서 창 [열기]. 옛 코어는 이 칸을 무시
+    slash = "/kqg",
   })
   if type(ac.AddStatus) == "function" then pcall(ac.AddStatus, MODULE_ID, statusLines, 50) end
   if type(ac.Provide) == "function" then pcall(ac.Provide, "Quest", Service) end
+  watchMinimap(ac)
 end
 
 local ev = CreateFrame("Frame")
