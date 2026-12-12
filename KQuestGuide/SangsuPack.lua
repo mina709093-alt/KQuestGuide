@@ -13,7 +13,7 @@
 --       같은 길드나 파티에 함께 접속해 있을 때만 업데이트를 알 수 있습니다.
 
 local ADDON_NAME = ...
-local MODULE_VERSION = 4
+local MODULE_VERSION = 5
 
 local SP = _G.SangsuPack
 if not SP or (SP.moduleVersion or 0) < MODULE_VERSION then
@@ -230,37 +230,11 @@ if not SP or (SP.moduleVersion or 0) < MODULE_VERSION then
             self.Print(string.format("  %s  %s  %s", info.title, info.version, state))
         end
         if self.DOWNLOAD_URL and self.DOWNLOAD_URL ~= "" then
-            self:ShowCopyBox(self.DOWNLOAD_URL)
+            self.Print("안내 페이지: |cff66ccff" .. self.DOWNLOAD_URL .. "|r")
         else
             self.Print("최신 파일은 상수에게 받아 주세요.")
         end
     end
-
-    function SP:ShowCopyBox(text)
-        if not self.copyBox then
-            local f = CreateFrame("Frame", "SangsuPackCopyFrame", UIParent, "BasicFrameTemplateWithInset")
-            f:SetSize(420, 90)
-            f:SetPoint("CENTER", 0, 120)
-            f:SetFrameStrata("DIALOG")
-            local title = f.TitleText or f:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-            if not f.TitleText then title:SetPoint("TOP", 0, -5) end
-            title:SetText("상수팩 최신 파일 주소 (Ctrl+C 로 복사)")
-            local eb = CreateFrame("EditBox", nil, f, "InputBoxTemplate")
-            eb:SetSize(380, 24)
-            eb:SetPoint("CENTER", 0, -8)
-            eb:SetAutoFocus(true)
-            eb:SetScript("OnEscapePressed", function() f:Hide() end)
-            eb:SetScript("OnEnterPressed", function() f:Hide() end)
-            f.eb = eb
-            tinsert(UISpecialFrames, "SangsuPackCopyFrame")
-            self.copyBox = f
-        end
-        self.copyBox.eb:SetText(text)
-        self.copyBox:Show()
-        self.copyBox.eb:SetFocus()
-        self.copyBox.eb:HighlightText()
-    end
-
 
     -----------------------------------------------------------------------
     -- 업데이트 내역 (모듈 4)
@@ -311,24 +285,98 @@ if not SP or (SP.moduleVersion or 0) < MODULE_VERSION then
     local function BuildLogText(list)
         local out = {}
         for _, u in ipairs(list) do
-            out[#out + 1] = "|cffffd200" .. u.title .. "  " .. u.version .. "|r"
+            out[#out + 1] = "|cff8fd3c1" .. u.title .. "  " .. u.version .. "|r"
             local entries = SP.changelogs[u.addon] or {}
             local shown = 0
             for _, e in ipairs(entries) do
                 local newer = (u.from == nil) or SP.Compare(e.ver, u.from) > 0
                 if newer and SP.Compare(e.ver, u.version) <= 0 then
-                    out[#out + 1] = "|cff66ccff" .. e.ver .. "|r" .. (e.date and ("  (" .. e.date .. ")") or "")
+                    out[#out + 1] = "|cffa7adb4" .. e.ver .. "|r" .. (e.date and ("  (" .. e.date .. ")") or "")
                     for _, line in ipairs(e) do out[#out + 1] = "  - " .. line end
                     shown = shown + 1
                 end
             end
             if shown == 0 and entries[1] then
-                out[#out + 1] = "|cff66ccff" .. entries[1].ver .. "|r"
+                out[#out + 1] = "|cffa7adb4" .. entries[1].ver .. "|r"
                 for _, line in ipairs(entries[1]) do out[#out + 1] = "  - " .. line end
             end
             out[#out + 1] = ""
         end
         return table.concat(out, "\n")
+    end
+
+    -- 내역 창 (모듈 5: 상수팩 공통 디자인 B안. 어두운 회색 + 머리 띠 + 글 카드)
+    --   이 파일은 어느 애드온에서 먼저 읽힐지 모르므로 다른 파일의 Skin을 부르지 않고, 같은 색(AGENTS.md 0절)을 직접 적습니다.
+    local function BuildLogFrame()
+        local function Fill(f, layer, sub, r, g, b)
+            local t = f:CreateTexture(nil, layer, nil, sub)
+            if t.SetColorTexture then t:SetColorTexture(r / 255, g / 255, b / 255, 1) else t:SetTexture(r / 255, g / 255, b / 255, 1) end
+            return t
+        end
+        -- 안쪽 여백 x, 위 top, 아래 bottom인 네모에 테두리 선 1픽셀 + 바탕
+        local function Box(f, sub, x, top, bottom, fill)
+            for i = 0, 1 do
+                local t = i == 0 and Fill(f, "BACKGROUND", sub, 58, 63, 70) or Fill(f, "BACKGROUND", sub + 1, fill[1], fill[2], fill[3])
+                t:SetPoint("TOPLEFT", f, "TOPLEFT", x + i, -(top + i))
+                t:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -(x + i), bottom + i)
+            end
+        end
+        local function Text(f, size, bold, r, g, b)
+            local fs = f:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+            local ok, res = pcall(fs.SetFont, fs, "Interface\\AddOns\\KQuestGuide\\fonts\\MaruBuri-" .. (bold and "Bold" or "Regular") .. ".ttf", size, "")
+            if (not ok or res == false) and STANDARD_TEXT_FONT then pcall(fs.SetFont, fs, STANDARD_TEXT_FONT, size, "") end
+            fs:SetTextColor(r / 255, g / 255, b / 255)
+            return fs
+        end
+
+        local f = CreateFrame("Frame", "SangsuPackLogFrame", UIParent)
+        f:SetSize(560, 440)
+        f:SetPoint("CENTER", 0, 20)
+        f:SetFrameStrata("DIALOG")
+        f:SetMovable(true)
+        f:EnableMouse(true)
+        f:RegisterForDrag("LeftButton")
+        f:SetScript("OnDragStart", f.StartMoving)
+        f:SetScript("OnDragStop", f.StopMovingOrSizing)
+        Box(f, 0, 0, 0, 0, { 18, 20, 22 })
+        local band = Fill(f, "BACKGROUND", 2, 23, 25, 28)
+        band:SetPoint("TOPLEFT", f, "TOPLEFT", 1, -1)
+        band:SetPoint("TOPRIGHT", f, "TOPRIGHT", -1, -1)
+        band:SetHeight(37)
+        local sep = Fill(f, "ARTWORK", 0, 36, 40, 44)
+        sep:SetPoint("TOPLEFT", f, "TOPLEFT", 1, -38)
+        sep:SetPoint("TOPRIGHT", f, "TOPRIGHT", -1, -38)
+        sep:SetHeight(1)
+        Box(f, 3, 14, 48, 14, { 26, 29, 32 })
+        local title = Text(f, 15, true, 230, 232, 234)
+        title:SetPoint("LEFT", f, "TOPLEFT", 14, -19)
+        title:SetText("상수팩 업데이트 내역")
+        local x = CreateFrame("Button", nil, f)
+        x:SetSize(22, 22)
+        x:SetPoint("TOPRIGHT", f, "TOPRIGHT", -8, -8)
+        x.text = Text(x, 26, true, 167, 173, 180)
+        x.text:SetPoint("CENTER", 0, 0)
+        x.text:SetText("×")
+        x:SetScript("OnEnter", function(self) self.text:SetTextColor(230 / 255, 232 / 255, 234 / 255) end)
+        x:SetScript("OnLeave", function(self) self.text:SetTextColor(167 / 255, 173 / 255, 180 / 255) end)
+        x:SetScript("OnClick", function() f:Hide() end)
+        f.close = x
+
+        local sf = CreateFrame("ScrollFrame", "SangsuPackLogScroll", f, "UIPanelScrollFrameTemplate")
+        sf:SetPoint("TOPLEFT", 26, -58)
+        sf:SetPoint("BOTTOMRIGHT", -44, 24)
+        local child = CreateFrame("Frame", nil, sf)
+        child:SetSize(484, 10)
+        sf:SetScrollChild(child)
+        local fs = Text(child, 13, false, 230, 232, 234)
+        fs:SetPoint("TOPLEFT", 0, 0)
+        fs:SetWidth(484)
+        fs:SetJustifyH("LEFT")
+        fs:SetJustifyV("TOP")
+        pcall(fs.SetSpacing, fs, 4)
+        f.fs, f.child = fs, child
+        tinsert(UISpecialFrames, "SangsuPackLogFrame")
+        return f
     end
 
     function SP:ShowChangelog()
@@ -344,34 +392,7 @@ if not SP or (SP.moduleVersion or 0) < MODULE_VERSION then
             table.sort(list, function(a, b) return a.title < b.title end)
         end
         if #list == 0 then self.Print("등록된 업데이트 내역이 없습니다.") return end
-        if not self.logFrame then
-            local f = CreateFrame("Frame", "SangsuPackLogFrame", UIParent, "BasicFrameTemplateWithInset")
-            f:SetSize(520, 420)
-            f:SetPoint("CENTER", 0, 20)
-            f:SetFrameStrata("DIALOG")
-            f:SetMovable(true)
-            f:EnableMouse(true)
-            f:RegisterForDrag("LeftButton")
-            f:SetScript("OnDragStart", f.StartMoving)
-            f:SetScript("OnDragStop", f.StopMovingOrSizing)
-            local title = f.TitleText or f:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-            if not f.TitleText then title:SetPoint("TOP", 0, -5) end
-            title:SetText("상수팩 업데이트 내역")
-            local sf = CreateFrame("ScrollFrame", "SangsuPackLogScroll", f, "UIPanelScrollFrameTemplate")
-            sf:SetPoint("TOPLEFT", 12, -30)
-            sf:SetPoint("BOTTOMRIGHT", -32, 12)
-            local child = CreateFrame("Frame", nil, sf)
-            child:SetSize(450, 10)
-            sf:SetScrollChild(child)
-            local fs = child:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-            fs:SetPoint("TOPLEFT", 0, 0)
-            fs:SetWidth(450)
-            fs:SetJustifyH("LEFT")
-            fs:SetJustifyV("TOP")
-            f.fs, f.child = fs, child
-            tinsert(UISpecialFrames, "SangsuPackLogFrame")
-            self.logFrame = f
-        end
+        self.logFrame = self.logFrame or BuildLogFrame()
         local f = self.logFrame
         f.fs:SetText(BuildLogText(list))
         f.child:SetHeight((f.fs:GetStringHeight() or 300) + 10)

@@ -51,6 +51,7 @@ IC.CAT = {
 IC.ORDER = { "done", "never", "abandon", "review", "need", "later", "gray", "useful" }
 local DELETABLE = { done = true, never = true, abandon = true, review = true }
 local DEFAULT_ON = { done = true, never = true }
+IC.DELETABLE, IC.DEFAULT_ON = DELETABLE, DEFAULT_ON -- (0.81.0) 카드 페이지(KitPages.lua)에서 씀
 
 -- 가방·칸 -----------------------------------------------------------------------
 local function NumSlots(bag)
@@ -593,6 +594,7 @@ local function Later(kind, sec)
     local ok, err = pcall(function()
       if kind == "refresh" then
         if win and win:IsShown() then IC.Refresh(true) end
+        if IC.onChange then IC.onChange() end -- (0.81.0) 카드 페이지 다시 그리기 표시
       else
         IC.Notice(kind)
       end

@@ -1,0 +1,999 @@
+-- (0.80.0) 통합 메인 창 카드 페이지 — 코어 공통 페이지 틀(AzerothCompanion.Get("Kit"), 코어 0.5.0+)로 새로 그린 길잡이 화면
+--   AGENTS.md 0-0절 / research/main_ui/14_PAGE_KIT.md: 메인 창의 모든 페이지는 틀(대시보드·목록+상세·설정)로만 조립합니다.
+--   예전 창(KQGRecommendFrame 등)은 그대로 남습니다: 코어가 없거나 0.5.0보다 오래되었거나, 예전 창 스위치를 켜면 예전처럼 따로 뜹니다.
+--   여는 함수(명령·≡ 메뉴·단추)는 감싸서, 메인 창을 쓰는 동안에는 메인 창의 그 페이지를 열고 닫습니다.
+--   이 파일이 맡은 페이지는 MainPages.lua E.NATIVE에 적혀 있고, 그 페이지는 EmbedWindow(옛 창 띄우기)로 등록하지 않습니다.
+local K = KQG
+if type(K) ~= "table" then return end
+local E = K.MainPages
+if type(E) ~= "table" then return end
+
+local KP = {}
+K.KitPages = KP
+
+local function Core() return rawget(_G, "AzerothCompanion") end
+local function Kit()
+  local a = Core()
+  if type(a) ~= "table" or type(a.Get) ~= "function" then return nil end
+  local ok, k = pcall(a.Get, "Kit")
+  return ok and type(k) == "table" and k or nil
+end
+KP.Kit = Kit
+local function Skin()
+  local a = Core()
+  local ok, s = pcall(a.Get, "Skin")
+  return ok and s or nil
+end
+local function Print(m) if K.Print then K.Print(m) end end
+
+-- 페이지 정의: key = MainPages E.NATIVE 열쇠
+KP.PAGES = {}
+KP.pg = {} -- 만든 페이지 표(시험용)
+
+local function Dirty(cat, id)
+  local a = Core()
+  if a and type(a.MarkPageDirty) == "function" then pcall(a.MarkPageDirty, cat, id) end
+end
+
+-- 여는 함수 감싸기: 메인 창을 쓰는 동안은 메인 창의 그 페이지를 열고, 이미 그 페이지면 메인 창을 닫음
+--   pass(...)가 true를 돌려주면 원래 함수를 그대로 부름 (예: /kqg 던전 on|off 알림 설정)
+local function Route(t, fname, cat, id, pass)
+  if type(t) ~= "table" or type(t[fname]) ~= "function" then return end
+  local mark = "__kitRoute_" .. fname
+  if rawget(t, mark) then return end
+  local orig = t[fname]
+  t[mark] = orig
+  t[fname] = function(...)
+    if pass and pass(...) then return orig(...) end
+    local a = Core()
+    if E.Embedded() and a then
+      local shown, c, i = a.MainState()
+      if shown and c == cat and i == id then a.CloseMain() else Dirty(cat, id) a.OpenMain(cat, id) end
+      return
+    end
+    return orig(...)
+  end
+end
+KP.Route = Route
+
+
+---------------------------------------------------------------------------
+-- 모험 › 추천 (목록+상세형)
+--   도구줄: 분류 알약(남은 개수) · 목록 카드 머리 [완료 보기] · 목록 = 추천 항목(분류·보상 / 추천 레벨 / 상태 알약)
+--   상세: 제목·분류·시작 지역, 값 표(상태·레벨·보상·꼬리표), 이유·주의, 단계 목록(누르면 그 단계 길 안내), [지금 단계 길 안내]
+---------------------------------------------------------------------------
+local function Strip(t) return (tostring(t or ""):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")) end
+
+local function RecState(st)
+  local T = Skin().T
+  if st == "done" then return "완료", T.success end
+  if st == "owned" then return "보유", T.success end
+  if st == "progress" then return "진행 중", T.info end
+  if st == "none" then return "미수락", T.text2 end
+  return "확인 불가", T.muted
+end
+local function QState(st)
+  local T = Skin().T
+  if st == "done" then return "완료", T.success end
+  if st == "complete" then return "제출 가능", T.gold end
+  if st == "accepted" then return "진행 중", T.info end
+  if st == "none" then return "미수락", T.muted end
+  return "확인 불가", T.muted
+end
+KP.RecState, KP.QState = RecState, QState
+
+local function RecBuild(parent, pg)
+  local Kt = Kit()
+  local P = Kt.ListDetail(parent, {
+    toolbar = true, listTitle = "추천 퀘스트", detailTitle = "자세히", ratio = 0.5,
+    list = { twoLine = true, rightW = 54, empty = "이 분류에 지금 캐릭터가 할 수 있는 추천 퀘스트가 없습니다.",
+      onSelect = function(it)
+        local r = K.RecAPI.DB()
+        if r then r.sel = it.key end
+        KP.RecRefresh(pg, true)
+      end },
+  })
+  pg.P = P
+  pg.doneBtn = P.listCard:AddHeadButton("완료 보기", "secondary", 84, function()
+    local r = K.RecAPI.DB()
+    if r then r.showDone = not r.showDone end
+    KP.RecRefresh(pg)
+  end)
+end
+
+function KP.RecRefresh(pg, keepOff)
+  local R = K.RecAPI
+  if not (R and R.Ready()) then
+    pg.P.list:SetEmpty("추천 퀘스트 자료(RecommendData.lua)를 읽지 못했습니다.")
+    pg.P.list:SetItems({})
+    return
+  end
+  if K.ReadLog then pcall(K.ReadLog) end
+  local r = R.DB() or { tab = "all", showDone = false }
+  -- 분류 알약 (남은 개수)
+  local pills = {}
+  local all, done = R.CountTab("all")
+  pills[1] = { "all", "전체 " .. (all - done) }
+  for _, c in ipairs(R.Cats()) do
+    local a2, d2 = R.CountTab(c[1])
+    if a2 > 0 then pills[#pills + 1] = { c[1], c[2] .. " " .. (a2 - d2) } end
+  end
+  pg.P.toolbar:SetPills(pills, r.tab, function(key)
+    local rr = R.DB()
+    if rr then rr.tab = key end
+    KP.RecRefresh(pg)
+  end)
+  pg.doneBtn:SetLabel(r.showDone and "완료 숨기기" or "완료 보기")
+  -- 목록
+  local list = R.BuildList(r.tab, r.showDone)
+  local items, selE = {}, nil
+  for _, e in ipairs(list) do
+    local st = R.EntryState(e)
+    local _, recL = R.EntryLevels(e)
+    local rw = R.RewardShort(e)
+    local label, col = RecState(st)
+    items[#items + 1] = { key = e.key, title = R.EntryTitle(e), sub = (R.CatName[e.cat] or "") .. (rw ~= "" and (" · " .. rw) or ""),
+      right = (recL and recL > 0) and ("Lv " .. recL) or nil, pill = { label, col }, dim = st == "done" or st == "owned" }
+    if e.key == r.sel then selE = e end
+  end
+  if not selE then selE = list[1] end
+  pg.P.list.sel = selE and selE.key
+  pg.P.list:SetItems(items, keepOff)
+  pg.count = #items
+  -- 상세
+  if not selE then
+    pg.P.detail:ShowItem({ empty = "왼쪽에서 추천 퀘스트를 고르면 보상·단계·길 안내가 여기에 나옵니다." })
+    return
+  end
+  local e = selE
+  local st, dn, total, cur = R.EntryState(e)
+  local minL, recL = R.EntryLevels(e)
+  local label, col = RecState(st)
+  local first = R.Quests()[R.StepPick(e.steps[1])[1] or 0]
+  local zone = first and R.ZoneText(first[6])
+  local rewards = {}
+  for _, rr in ipairs(R.MyRewards(e)) do
+    local slots = rr.slots or (R.Items()[rr.item] and R.Items()[rr.item][2])
+    rewards[#rewards + 1] = R.ItemName(rr.item) .. ((slots and slots > 0) and (" " .. slots .. "칸") or "")
+      .. (rr.choice and " (고르는 보상)" or "") .. (R.HasItem(rr.item) and " · 보유 중" or "")
+  end
+  local T = Skin().T
+  local kv = {
+    { "상태", label .. (total > 1 and string.format(" (%d / %d 단계)", dn, total) or ""), col },
+    { "레벨", string.format("추천 %s · 수락 %s", (recL and recL > 0) and recL or "-", (minL and minL > 0) and minL or "-") },
+  }
+  if #rewards > 0 then kv[#kv + 1] = { "보상", table.concat(rewards, ", "), T.gold } end
+  local tags = Strip(R.TagText(e))
+  if tags ~= "" then kv[#kv + 1] = { "꼬리표", tags } end
+  local text = e.why or ""
+  if e.note then text = text .. (text ~= "" and "\n" or "") .. "주의: " .. e.note end
+  local steps = {}
+  local curId
+  for _, ln in ipairs(R.StepLines(e)) do
+    local ql, qc = QState(ln.state)
+    local now = ln.n == cur and st ~= "done"
+    if now then curId = ln.id end
+    steps[#steps + 1] = { key = ln.id, title = ln.text .. (now and "  ◀ 지금" or ""), sub = ln.sub, pill = { ql, qc }, dim = ln.state == "done" }
+  end
+  local buttons
+  if st ~= "done" and st ~= "owned" and curId then
+    buttons = { { "지금 단계 길 안내", "primary", function() R.GuideTo(curId) end, 140 } }
+  end
+  pg.P.detail:ShowItem({
+    title = R.EntryTitle(e), sub = (R.CatName[e.cat] or "") .. (zone and (" · 시작 지역 " .. zone) or ""),
+    kv = kv, text = text ~= "" and text or nil,
+    listTitle = total > 1 and string.format("단계 %d개 · 줄을 누르면 그 단계로 길 안내", total) or "퀘스트 · 줄을 누르면 길 안내",
+    list = steps, listSel = curId, onPick = function(it) R.GuideTo(it.key) end,
+    buttons = buttons,
+  })
+end
+
+KP.PAGES.recommend = {
+  cat = "adventure", id = "recommend", title = "추천", order = 30,
+  build = RecBuild, refresh = function(pg) KP.RecRefresh(pg, true) end,
+  route = function() Route(K, "RecommendToggle", "adventure", "recommend") end,
+  events = { "QUEST_LOG_UPDATE", "QUEST_TURNED_IN", "QUEST_ACCEPTED", "QUEST_REMOVED", "BAG_UPDATE_DELAYED" },
+}
+
+---------------------------------------------------------------------------
+-- 모험 › 던전 (목록+상세형, 숫자 칸 4개)
+--   도구줄: 진영·보스별 탭 알약(개수) / 숫자 칸: 완료 · 받음 · 준비 · 추천 장비 칸
+--   왼쪽 목록 = 던전(점 색 = 지금 가기 좋은지, 둘째 줄 판정 글, 오른쪽 완료 수) · 오른쪽 상세 = 던전 이름·입장·권장·입구,
+--   퀘스트 목록(구역 제목 줄 + 퀘스트 두 줄, 누르면 길 안내·연계 펼치기) · [입구 길 안내]
+---------------------------------------------------------------------------
+-- 길잡이 INK 색 → B안 색
+local function InkToT(c)
+  local T, I = Skin().T, K.Skin and K.Skin.INK or {}
+  if c == nil then return T.text2 end
+  if c == I.good then return T.success end
+  if c == I.warn then return T.warning end
+  if c == I.bad then return T.danger end
+  if c == I.blue then return T.info end
+  if c == I.off then return T.muted end
+  if c == I.label then return T.text2 end
+  return c
+end
+local function FitCol(cls)
+  local T = Skin().T
+  if cls == "good" then return T.success end
+  if cls == "soon" then return T.warning end
+  if cls == "low" then return T.danger end
+  return T.muted
+end
+KP.InkToT, KP.FitCol = InkToT, FitCol
+
+local function DunBuild(parent, pg)
+  local Kt = Kit()
+  local A = K.DungeonAPI
+  local P = Kt.ListDetail(parent, {
+    toolbar = true, stats = 4, listTitle = "던전", detailTitle = "던전 퀘스트", ratio = 0.34,
+    list = { twoLine = true, rightW = 40, empty = "던전 자료(DungeonData.lua)를 읽지 못했습니다.",
+      onSelect = function(it)
+        A.SetSel(it.key)
+        pg.qoff = nil
+        KP.DunRefresh(pg, true)
+      end,
+      onEnter = function(row, it) if it.d then A.DungeonTip(row, it.d) end end,
+      onLeave = function() GameTooltip:Hide() end },
+  })
+  pg.P = P
+  -- 숫자 칸 4번(추천 장비 칸)에 마우스를 올리면 칸별 비교 툴팁
+  local c4 = P.stats.cards[4]
+  if c4 and c4.EnableMouse then
+    c4:EnableMouse(true)
+    c4:SetScript("OnEnter", function(self) if pg.snap then A.CompareTip(self, pg.snap) end end)
+    c4:SetScript("OnLeave", function() GameTooltip:Hide() end)
+  end
+  parent:HookScript("OnHide", function() A.Reset() end)
+end
+
+function KP.DunRefresh(pg, keepOff)
+  local A = K.DungeonAPI
+  local T = Skin().T
+  if not (A and A.Ready()) then
+    pg.P.list:SetEmpty("던전 자료(DungeonData.lua)를 읽지 못했습니다.")
+    pg.P.list:SetItems({})
+    pg.P.detail:ShowItem({ empty = "던전 자료가 없습니다." })
+    return
+  end
+  if K.ReadLog then pcall(K.ReadLog) end
+  local level = A.Level()
+  local cur = A.Sel()
+  -- 왼쪽: 던전 목록
+  local items = {}
+  for _, o in ipairs(A.Order(level)) do
+    local d = o.d
+    local _, rec = A.Fit(d, level)
+    items[#items + 1] = { key = d.key, d = d, dot = FitCol(o.cls),
+      title = A.DName(d) .. (d.raid and " (공격대)" or "") .. (d.up and " (개방 예정)" or ""),
+      sub = A.FitText(d, o.cls, rec, o.tt), right = o.tt > 0 and (o.dn .. "/" .. o.tt) or "-",
+      dim = o.cls == "past" or o.cls == "done" or o.cls == "off" }
+  end
+  pg.P.list.sel = cur and cur.key
+  pg.P.list:SetItems(items, keepOff)
+  if (not keepOff or not pg.scrolled) and cur then
+    pg.scrolled = true
+    -- 고른 던전이 보이게 넘김
+    for i, it in ipairs(items) do
+      if it.key == cur.key then
+        local fit = pg.P.list:Fit()
+        if i > fit then pg.P.list.off = i - math.floor(fit / 2) pg.P.list:Redraw() end
+        break
+      end
+    end
+  end
+  pg.count = #items
+  if not cur then pg.P.detail:ShowItem({ empty = "왼쪽에서 던전을 고르세요." }) return end
+  local o = A.Snapshot(cur)
+  pg.snap = o
+  -- 도구줄: 탭 알약
+  local pills = {}
+  for _, t in ipairs(o.tabs) do pills[#pills + 1] = { t[1], t[2] .. " " .. t[3] } end
+  pg.P.toolbar:SetPills(pills, o.active, function(key)
+    A.SetTab(key)
+    pg.qoff = nil
+    KP.DunRefresh(pg, true)
+  end)
+  -- 숫자 칸
+  local st = pg.P.stats
+  st:Set(1, "완료", o.total > 0 and (o.dn .. " / " .. o.total) or "-", o.nw > 0 and ("검증 대기 " .. o.nw) or "내 진영 퀘스트", T.text)
+  st:Set(2, "받음", tostring(o.got), "제출·진행 중", o.got > 0 and T.info or T.text)
+  local rtxt = o.readyText:gsub("^준비 끝 · ", ""):gsub("^준비 · ", "")
+  st:Set(3, "준비", o.ready == true and "끝" or o.ready == false and "남음" or "-", rtxt,
+    o.ready == true and T.success or o.ready == false and (o.cls == "past" and T.muted or T.warning) or T.muted)
+  st:Set(4, "추천 장비", o.cmp > 0 and (o.cmp .. "칸") or "없음", "보상·드롭 · 올리면 비교", o.cmp > 0 and T.success or T.muted)
+  -- 상세: 퀘스트 목록
+  local list = {}
+  for i, it in ipairs(o.list) do
+    if it.section then
+      list[#list + 1] = { key = "sec" .. i, head = true, raw = it, dim = it.dim,
+        title = it.section, color = it.wait and T.warning or nil }
+    else
+      local title, sub, pill, flag = A.RowText(it, cur, level)
+      list[#list + 1] = { key = "q" .. i .. ":" .. tostring(it.id), raw = it, title = title, sub = sub ~= "" and sub or nil,
+        pill = pill and { pill[1], InkToT(pill[2]) } or nil, dim = it.state == "done",
+        color = flag.reward and T.success or (flag.miss and T.warning) or nil }
+    end
+  end
+  local guided = A.EntGuided(cur)
+  pg.P.detail:ShowItem({
+    title = A.DName(cur) .. "  ·  " .. o.fitText,
+    sub = o.info ~= "" and o.info or nil,
+    listTitle = (o.empty or (#list > 0 and "줄을 누르면 받는 곳(받은 퀘스트는 제출 NPC)으로 길 안내 · 연계는 눌러서 펼치기")) or "",
+    list = list, listKeepOff = keepOff,
+    onPick = function(it) if A.Click(it.raw) then KP.DunRefresh(pg, true) end end,
+    onEnter = function(row, it) if it.raw and (not it.raw.section or it.raw.drops) then A.QuestTip(row, it.raw) end end,
+    onLeave = function() GameTooltip:Hide() end,
+    buttons = cur.ent and { { guided and "입구 안내 취소" or "입구 길 안내", guided and "secondary" or "primary", function()
+      A.GuideEntrance(cur)
+      KP.DunRefresh(pg, true)
+    end, 120 } } or nil,
+  })
+end
+
+KP.PAGES.dungeon = {
+  cat = "adventure", id = "dungeon", title = "던전", order = 20,
+  build = DunBuild, refresh = function(pg) KP.DunRefresh(pg, true) end,
+  route = function() Route(K, "DungeonCommand", "adventure", "dungeon", function(arg) return arg == "on" or arg == "off" end) end,
+  events = { "QUEST_LOG_UPDATE", "QUEST_TURNED_IN", "QUEST_ACCEPTED", "QUEST_REMOVED", "PLAYER_LEVEL_UP",
+    "PLAYER_EQUIPMENT_CHANGED", "BAG_UPDATE_DELAYED", "GET_ITEM_INFO_RECEIVED" },
+  -- 아이템 정보 도착은 읽는 중인 장비 평가가 있을 때만 다시 그림
+  check = function(ev) return ev ~= "GET_ITEM_INFO_RECEIVED" or (K.DungeonAPI and K.DungeonAPI.Pending() or 0) > 0 end,
+}
+
+---------------------------------------------------------------------------
+-- 모험 › 정리 (목록+상세형, 숫자 칸 4개)
+--   도구줄: [정리 대상 n] [남긴 퀘스트 n] 알약 + 오른쪽 [선택한 퀘스트 포기 (n)](위험 단추)
+--   숫자 칸: 받은 퀘스트 · 회색 · 정리 추천 · 조건부 / 목록: 체크 + 제목 + 판정 이유 + 레벨 + 분류 알약
+--   상세: 판정 이유·레벨·보상·후속·출처 + 포기 주의 글 + [체크/해제]. 처음에는 정리 추천만 체크(예전 창과 같음)
+---------------------------------------------------------------------------
+local function CatPill(cat)
+  local T = Skin().T
+  if cat == "rec" then return { "정리 추천", T.warning } end
+  if cat == "cond" then return { "조건부", T.info } end
+  if cat == "keep" then return { "유지", T.success } end
+  if cat == "ban" then return { "정리 금지", T.muted } end
+  return { "?", T.muted }
+end
+
+local function CleanBuild(parent, pg)
+  local Kt = Kit()
+  pg.checked, pg.view = {}, "list"
+  local P = Kt.ListDetail(parent, {
+    toolbar = true, stats = 4, listTitle = "정리 대상", detailTitle = "판정", ratio = 0.56,
+    list = { twoLine = true, rightW = 44, empty = "정리할 회색 퀘스트가 없습니다.",
+      onSelect = function(it) pg.sel = it.key KP.CleanDraw(pg, true) end,
+      onCheck = function(it, on)
+        if K.CleanupAPI.Busy() then return end
+        pg.checked[it.key] = on and true or nil
+        KP.CleanDraw(pg, true)
+      end },
+  })
+  pg.P = P
+  pg.allBtn = P.listCard:AddHeadButton("모두 선택/해제", "secondary", 104, function()
+    local any = false
+    for _, it in ipairs(pg.list or {}) do if not pg.checked[it.id] then any = true break end end
+    for _, it in ipairs(pg.list or {}) do pg.checked[it.id] = any or nil end
+    KP.CleanDraw(pg, true)
+  end)
+  pg.go = P.toolbar:SetPrimary("선택한 퀘스트 포기 (0)", function()
+    local ids = {}
+    for _, it in ipairs(pg.list or {}) do if pg.checked[it.id] then ids[#ids + 1] = it end end
+    if K.CleanupAPI.Abandon(ids) then pg.checked = {} KP.CleanDraw(pg, true) end
+  end, 170)
+  pg.go:SetKind("danger")
+end
+
+-- 자료 다시 모으기 (체크는 남아 있는 퀘스트만 유지, 새로 보인 정리 추천은 체크)
+function KP.CleanRefresh(pg, keepOff)
+  local C = K.CleanupAPI
+  if not C then return end
+  local seen = pg.seen or {}
+  pg.list, pg.kept, pg.total = C.Collect()
+  local keep = {}
+  for _, it in ipairs(pg.list) do
+    if seen[it.id] then keep[it.id] = pg.checked[it.id]
+    else keep[it.id] = (it.cat == "rec") or nil end
+  end
+  pg.checked = keep
+  pg.seen = {}
+  for _, it in ipairs(pg.list) do pg.seen[it.id] = true end
+  KP.CleanDraw(pg, keepOff)
+end
+
+function KP.CleanDraw(pg, keepOff)
+  local C = K.CleanupAPI
+  local T = Skin().T
+  local list, kept = pg.list or {}, pg.kept or {}
+  local nc = { rec = 0, cond = 0, keep = 0, ban = 0 }
+  for _, it in ipairs(list) do nc[it.cat or "rec"] = (nc[it.cat or "rec"] or 0) + 1 end
+  for _, it in ipairs(kept) do nc[it.cat or "keep"] = (nc[it.cat or "keep"] or 0) + 1 end
+  local st = pg.P.stats
+  st:Set(1, "받은 퀘스트", tostring(pg.total or 0), "퀘스트 목록 전체", T.text)
+  st:Set(2, "회색", tostring(#list + #kept), string.format("내 레벨보다 %d레벨 넘게 낮음", C.GrayRange()), T.text)
+  st:Set(3, "정리 추천", tostring(nc.rec), "처음부터 체크됨", nc.rec > 0 and T.warning or T.muted)
+  st:Set(4, "조건부", tostring(nc.cond), string.format("유지 %d · 금지 %d", nc.keep, nc.ban), nc.cond > 0 and T.info or T.muted)
+  pg.P.toolbar:SetPills({ { "list", "정리 대상 " .. #list }, { "kept", "남긴 퀘스트 " .. #kept } }, pg.view, function(key)
+    pg.view = key
+    pg.sel = nil
+    KP.CleanDraw(pg)
+  end)
+  local n = 0
+  for _, it in ipairs(list) do if pg.checked[it.id] then n = n + 1 end end
+  pg.go:SetLabel(string.format("선택한 퀘스트 포기 (%d)", n))
+  local can = n > 0 and not C.Busy()
+  if can then pg.go:Enable() else pg.go:Disable() end
+  pg.go:SetAlpha(can and 1 or 0.45)
+  pg.nChecked = n
+  local isList = pg.view ~= "kept"
+  pg.P.listCard:SetTitle(isList and "정리 대상" or "남긴 회색 퀘스트")
+  pg.allBtn:SetShown(isList and #list > 0)
+  local src = isList and list or kept
+  local items, selIt = {}, nil
+  for _, it in ipairs(src) do
+    local tags = {}
+    if it.dungeon then tags[#tags + 1] = "던전 " .. it.dungeon end
+    if it.questie then tags[#tags + 1] = "Questie 판정" end
+    items[#items + 1] = { key = it.id, raw = it, title = it.title, sub = it.reason .. (#tags > 0 and (" · " .. table.concat(tags, " · ")) or ""),
+      right = "Lv " .. tostring(it.lv), pill = CatPill(it.cat) }
+    if isList then items[#items].check = pg.checked[it.id] and true or false end
+    if it.id == pg.sel then selIt = it end
+  end
+  pg.P.list:SetEmpty(isList and "정리할 회색 퀘스트가 없습니다." or "남긴 회색 퀘스트가 없습니다.")
+  if not selIt then selIt = src[1] end
+  pg.P.list.sel = selIt and selIt.id
+  pg.P.list:SetItems(items, keepOff)
+  pg.count = #items
+  if not selIt then
+    pg.P.detail:ShowItem({ empty = isList and "회색 퀘스트가 없어 정리할 것이 없습니다. 회색 퀘스트 = 내 레벨보다 "
+      .. C.GrayRange() .. "레벨 넘게 낮은 퀘스트입니다." or "남긴 퀘스트가 없습니다." })
+    return
+  end
+  local it = selIt
+  local pill = CatPill(it.cat)
+  local kv = { { "판정", (C.CAT_NAME[it.cat] or "?") .. " · " .. it.reason, pill[2] } }
+  kv[#kv + 1] = { "레벨", string.format("퀘스트 %s · 내 레벨 %s", tostring(it.lv), tostring(it.myLevel or "?")) }
+  local rw = it.rewards or {}
+  kv[#kv + 1] = { "보상", #rw > 0 and table.concat(rw, ", ") or "장비 보상 자료 없음", #rw > 0 and T.gold or nil }
+  kv[#kv + 1] = { "후속 퀘스트", it.follow and "있음" or "없음" }
+  if it.base and it.base ~= it.reason then kv[#kv + 1] = { "기본 판정", it.base } end
+  kv[#kv + 1] = { "판정 출처", it.questie and "Questie 데이터베이스" or (it.src or "길잡이 기본 데이터") }
+  if it.dungeon then kv[#kv + 1] = { "던전", it.dungeon .. " (" .. tostring(it.dsrc or "?") .. ")" } end
+  local text = isList and "포기하면 진행도와 퀘스트 아이템이 사라지며 되돌릴 수 없습니다. 같은 NPC에게서 다시 받을 수는 있습니다."
+    or "이 퀘스트는 정리하지 않고 남깁니다. 안내 중·직업·전문기술·추천 퀘스트·가방 보상은 정리 금지, 좋은 장비 보상·연계는 유지입니다."
+  local on = pg.checked[it.id]
+  pg.P.detail:ShowItem({
+    title = it.title, sub = "퀘스트 #" .. tostring(it.id),
+    kv = kv, text = text,
+    buttons = isList and { { on and "체크 해제" or "포기할 목록에 넣기", on and "secondary" or "primary", function()
+      pg.checked[it.id] = (not pg.checked[it.id]) or nil
+      KP.CleanDraw(pg, true)
+    end, 140 } } or nil,
+  })
+end
+
+KP.PAGES.cleanup = {
+  cat = "adventure", id = "cleanup", title = "정리", order = 40, secure = true,
+  build = CleanBuild, refresh = function(pg) KP.CleanRefresh(pg, true) end,
+  route = function() Route(K, "CleanupOpen", "adventure", "cleanup") end,
+  events = { "QUEST_LOG_UPDATE", "QUEST_REMOVED", "QUEST_ACCEPTED", "PLAYER_LEVEL_UP" },
+}
+
+---------------------------------------------------------------------------
+-- 모험 › 퀘스트 (목록+상세형) — 퀘스트 찾기(QuestSearch.lua)의 탭·검색·상세를 공통 틀로
+--   도구줄: [안내 순서][진행 중][이 지역][찾기] 알약 + (찾기 탭) 오른쪽 검색칸 · 목록 카드 머리: (찾기 탭) [상태: …][진영: …]
+--   목록: 퀘스트 이름 / 지역·NPC / 레벨 / 상태 알약 · 상세: 상태·레벨·지역·받는 곳·제출·다음, 못 받는 이유·선행 사슬, [길 안내][건너뛰기 해제]
+--   탭·검색어·필터는 QuestSearch의 view 표를 같이 씀(예전 창과 같은 상태)
+---------------------------------------------------------------------------
+local function QsLook(st)
+  local T = Skin().T
+  if st == "ok" then return "가능", T.success end
+  if st == "inlog" then return "진행", T.quest or T.info end
+  if st == "done" then return "완료", T.muted end
+  return "불가", T.danger
+end
+
+local function QsBuild(parent, pg)
+  local Kt = Kit()
+  local QS = K.QuestSearch
+  local P = Kt.ListDetail(parent, {
+    toolbar = true, listTitle = "퀘스트", detailTitle = "자세히", ratio = 0.56,
+    list = { twoLine = true, rightW = 40, empty = "",
+      onSelect = function(it) QS.View().sel = it.key KP.QsDraw(pg, true) end },
+  })
+  pg.P = P
+  local pending = 0
+  pg.search = P.toolbar:AddSearch(220, function(text)
+    pending = pending + 1
+    local my = pending
+    C_Timer.After(QS.DELAY, function()
+      if my == pending and parent:IsShown() then QS.View().q = text KP.QsRun(pg) end
+    end)
+  end, "이름 · NPC · 지역 · 레벨(20-30) · 번호")
+  pg.search:SetScript("OnEnterPressed", function(e) e:ClearFocus() QS.View().q = e:GetText() or "" KP.QsRun(pg) end)
+  pg.sideBtn = P.listCard:AddHeadButton("진영: 내 진영", "secondary", 96, function()
+    local v = QS.View()
+    v.anySide = not v.anySide
+    KP.QsRun(pg)
+  end)
+  pg.stateBtn = P.listCard:AddHeadButton("상태: 전체", "secondary", 100, function()
+    local v = QS.View()
+    local i = 1
+    for k, x in ipairs(QS.FILTERS) do if x == v.state then i = k end end
+    v.state = QS.FILTERS[i % #QS.FILTERS + 1]
+    KP.QsRun(pg)
+  end)
+end
+
+-- 목록 다시 모으기 (QS.Run과 같은 규칙, 창은 그리지 않음)
+function KP.QsRun(pg, keepOff)
+  local QS = K.QuestSearch
+  local v = QS.View()
+  local tl = v.tab ~= "find" and QS.TabList(v.tab)
+  if tl then v.list, v.cut = tl, false
+  else v.list, v.cut = QS.Search(v.q or "", { state = v.state, anySide = v.anySide }) end
+  if v.sel then
+    local keep = false
+    for _, it in ipairs(v.list) do if it.id == v.sel then keep = true break end end
+    if not keep then v.sel = nil end
+  end
+  KP.QsDraw(pg, keepOff)
+end
+
+function KP.QsDraw(pg, keepOff)
+  local QS = K.QuestSearch
+  local v = QS.View()
+  local pills = {}
+  for _, d in ipairs(QS.TABS) do pills[#pills + 1] = { d[1], d[2] } end
+  pg.P.toolbar:SetPills(pills, v.tab, function(key)
+    v.tab = key
+    v.sel = nil
+    KP.QsRun(pg)
+  end)
+  local find = v.tab == "find"
+  pg.search:SetShown(find)
+  if find and (pg.search:GetText() or "") ~= (v.q or "") then pg.search:SetText(v.q or "") end
+  pg.stateBtn:SetShown(find)
+  pg.sideBtn:SetShown(find)
+  pg.stateBtn:SetLabel(QS.FILTER_NAME[v.state] or "상태: 전체")
+  pg.sideBtn:SetLabel(v.anySide and "진영: 전체" or "진영: 내 진영")
+  local names = { guide = "안내 순서", log = "진행 중", zone = "이 지역", find = "찾은 퀘스트" }
+  local n = #(v.list or {})
+  pg.P.listCard:SetTitle((names[v.tab] or "퀘스트") .. " " .. n .. (v.cut and ("(앞의 " .. QS.MAX .. "개만)") or ""))
+  local empty = { guide = "지금 안내 중인 퀘스트가 없습니다.", log = "퀘스트 목록이 비어 있습니다.",
+    zone = "이 지역에서 받을 수 있거나 진행 중인 퀘스트가 없습니다." }
+  pg.P.list:SetEmpty(find and ((v.q or "") == "" and v.state == "all" and "위 검색칸에 이름 · NPC · 지역 · 레벨(20-30) · 번호를 넣으면 찾습니다."
+    or "찾은 퀘스트가 없습니다.") or empty[v.tab] or "")
+  local items = {}
+  for _, it in ipairs(v.list or {}) do
+    local txt, col = QsLook(it.state)
+    local where = (it.zone ~= "" and it.zone) or it.npc or ""
+    items[#items + 1] = { key = it.id, title = it.name, sub = where ~= "" and where or nil,
+      right = (it.lvl or 0) > 0 and ("Lv " .. it.lvl) or nil, pill = { txt, col }, dim = it.state == "done" }
+  end
+  if not v.sel and #items > 0 and (v.tab ~= "find" or #items == 1) then v.sel = items[1].key end
+  pg.P.list.sel = v.sel
+  pg.P.list:SetItems(items, keepOff)
+  pg.count = #items
+  local info = v.sel and QS.DetailInfo(v.sel)
+  if not info then
+    pg.P.detail:ShowItem({ empty = "왼쪽 목록에서 퀘스트를 고르면 상태와 못 받는 이유, 선행 사슬을 보여 줍니다." })
+    return
+  end
+  local txt, col = QsLook(info.state)
+  local kv = { { "상태", (QS.STATE[info.state] and QS.STATE[info.state][1]) or txt, col } }
+  for _, x in ipairs(info.kv) do kv[#kv + 1] = x end
+  local lines = {}
+  for _, r in ipairs(info.reasons) do lines[#lines + 1] = "· " .. r end
+  if info.chain then lines[#lines + 1] = "선행 사슬: " .. info.chain end
+  local sel = v.sel
+  local buttons = { { "길 안내", "primary", function() QS.Guide(sel) end, 110 } }
+  if info.skipped then
+    buttons[2] = { "건너뛰기 해제", "secondary", function()
+      if QS.Unskip(sel) then Print("「" .. (K.QName and K.QName(sel) or sel) .. "」 건너뛰기를 풀었습니다.") end
+      KP.QsDraw(pg, true)
+    end, 120 }
+  end
+  pg.P.detail:ShowItem({ title = K.QName and K.QName(sel) or tostring(sel), sub = "퀘스트 #" .. tostring(sel),
+    kv = kv, text = #lines > 0 and table.concat(lines, "\n") or nil, buttons = buttons })
+end
+
+-- 여는 함수: QS.Open(q, tab)·QS.Toggle(q). 메인 창을 쓰는 동안은 상태(view)만 맞추고 메인 창 페이지를 엶
+local function QsRoute()
+  local QS = K.QuestSearch
+  if type(QS) ~= "table" or rawget(QS, "__kitRoute") then return end
+  QS.__kitRoute = true
+  local open, toggle = QS.Open, QS.Toggle
+  local function apply(q, tab)
+    local v = QS.View()
+    if q and q ~= "" then v.q = q v.tab = "find" v.sel = nil
+    elseif tab then v.tab = tab v.sel = nil end
+  end
+  QS.Open = function(q, tab)
+    local a = Core()
+    if not (E.Embedded() and a) then return open(q, tab) end
+    apply(q, tab)
+    local shown, c, i = a.MainState()
+    if shown and c == "adventure" and i == "quests" and KP.pg.quests then KP.QsRun(KP.pg.quests)
+    else Dirty("adventure", "quests") a.OpenMain("adventure", "quests") end
+  end
+  QS.Toggle = function(q)
+    local a = Core()
+    if not (E.Embedded() and a) then return toggle(q) end
+    local shown, c, i = a.MainState()
+    if shown and c == "adventure" and i == "quests" and (not q or q == "") then a.CloseMain() return end
+    QS.Open(q)
+  end
+end
+
+KP.PAGES.quests = {
+  cat = "adventure", id = "quests", title = "퀘스트", order = 10,
+  build = QsBuild, refresh = function(pg) KP.QsRun(pg, true) end,
+  route = QsRoute,
+  events = { "QUEST_LOG_UPDATE", "QUEST_TURNED_IN", "QUEST_ACCEPTED", "QUEST_REMOVED", "ZONE_CHANGED_NEW_AREA" },
+}
+
+---------------------------------------------------------------------------
+-- 아이템 › 정리·보호 (목록+상세형, 숫자 칸 4개) — 퀘스트 아이템 정리(ItemClean.lua)
+--   도구줄: [지울 수 있음 n][보호·필요 n][전체 n] 알약 + 오른쪽 위험 단추 [고른 것 지우기 (n칸)] (한 번 더 눌러야 지움, 누를 때마다 한 칸)
+--   숫자 칸: 가방 빈 칸 · 지울 수 있음 · 고른 것 · 은행 / 목록: 체크(지울 수 있는 분류만) + 이름 + 관련 퀘스트 + 분류 알약
+--   상세: 분류·수량·관련 퀘스트·은행 + 이유 글 + [고르기/빼기]. 판정·지우기 안전장치는 예전 창과 같음(IC.DeleteNext)
+---------------------------------------------------------------------------
+local function ICCol(cat)
+  local T = Skin().T
+  if cat == "done" or cat == "never" then return T.danger end
+  if cat == "abandon" then return T.warning end
+  if cat == "review" then return T.info end
+  if cat == "need" then return T.success end
+  if cat == "later" or cat == "gray" then return T.gold end
+  return T.muted
+end
+
+local function ICBuild(parent, pg)
+  local Kt = Kit()
+  local IC = K.ItemClean
+  pg.selected, pg.view, pg.armed = {}, "del", false
+  local P = Kt.ListDetail(parent, {
+    toolbar = true, stats = 4, listTitle = "퀘스트 아이템", detailTitle = "판정", ratio = 0.56,
+    list = { twoLine = true, rightW = 56, empty = "",
+      onSelect = function(it) pg.sel = it.key KP.ICDraw(pg, true) end,
+      onCheck = function(it, on)
+        if not IC.DELETABLE[it.raw.cat] then return end
+        pg.selected[it.key] = on or nil
+        pg.armed = false
+        KP.ICDraw(pg, true)
+      end },
+  })
+  pg.P = P
+  pg.allBtn = P.listCard:AddHeadButton("모두 선택/해제", "secondary", 104, function()
+    local any = false
+    for _, it in ipairs(pg.cur and pg.cur.list or {}) do if IC.DEFAULT_ON[it.cat] and not pg.selected[it.id] then any = true end end
+    for _, it in ipairs(pg.cur and pg.cur.list or {}) do if IC.DEFAULT_ON[it.cat] then pg.selected[it.id] = any or nil end end
+    pg.armed = false
+    KP.ICDraw(pg, true)
+  end)
+  pg.logBtn = P.listCard:AddHeadButton("지운 기록", "secondary", 76, function() IC.PrintLog(10) end)
+  pg.go = P.toolbar:SetPrimary("고른 것 지우기 (0칸)", function()
+    if not pg.armed then pg.armed = true KP.ICDraw(pg, true) return end
+    IC.DeleteNext(pg.selected, pg.cur)
+    KP.ICDraw(pg, true)
+  end, 200)
+  pg.go:SetKind("danger")
+  parent:HookScript("OnHide", function() pg.armed = false end)
+  IC.onChange = function() Dirty("item", "clean") end
+end
+
+function KP.ICRefresh(pg, keepOff)
+  local IC = K.ItemClean
+  local first = pg.cur == nil
+  pg.cur = IC.Scan()
+  if first then
+    pg.selected = {}
+    for _, it in ipairs(pg.cur.list) do if IC.DEFAULT_ON[it.cat] then pg.selected[it.id] = true end end
+  else
+    local keep = {}
+    for _, it in ipairs(pg.cur.list) do if pg.selected[it.id] and IC.DELETABLE[it.cat] then keep[it.id] = true end end
+    pg.selected = keep
+  end
+  KP.ICDraw(pg, keepOff)
+end
+
+function KP.ICDraw(pg, keepOff)
+  local IC = K.ItemClean
+  local T = Skin().T
+  local cur = pg.cur or { list = {}, bags = { used = 0, total = 0, free = 0 } }
+  local n = IC.Summary(cur)
+  -- 고른 칸 수 (가방 칸만)
+  local sn = 0
+  for _, it in ipairs(cur.list) do
+    if pg.selected[it.id] and IC.DELETABLE[it.cat] then
+      for _, sl in ipairs(it.slots) do if sl.where == "bag" and not sl.gone then sn = sn + 1 end end
+    end
+  end
+  local b = cur.bags
+  local st = pg.P.stats
+  st:Set(1, "가방 빈 칸", string.format("%d / %d", b.free, b.total), string.format("사용 %d칸", b.used),
+    b.free <= (IC.LOW_FREE or 2) and T.warning or T.text)
+  st:Set(2, "지울 수 있음", tostring(n.deletable), string.format("완료 잔여·받을 수 없음 · %d칸", n.freeable), n.deletable > 0 and T.danger or T.muted)
+  st:Set(3, "고른 것", sn .. "칸", "지우면 가방 빈 칸이 늘어남", sn > 0 and T.text or T.muted)
+  st:Set(4, "은행", cur.bank and string.format("%d / %d", cur.bank.used, cur.bank.total) or "-",
+    cur.bank and "은행 칸은 지우지 않음" or "은행을 열면 함께 셈", T.text)
+  -- 알약
+  local nDel, nKeep = 0, 0
+  for _, it in ipairs(cur.list) do if IC.DELETABLE[it.cat] then nDel = nDel + 1 else nKeep = nKeep + 1 end end
+  pg.P.toolbar:SetPills({ { "del", "지울 수 있음 " .. nDel }, { "keep", "보호·필요 " .. nKeep }, { "all", "전체 " .. #cur.list } },
+    pg.view, function(key) pg.view = key pg.sel = nil KP.ICDraw(pg) end)
+  pg.go:SetLabel(pg.armed and string.format("한 번 더 누르면 지움 (남은 %d)", sn) or string.format("고른 것 지우기 (%d칸)", sn))
+  if sn > 0 then pg.go:Enable() pg.go:SetAlpha(1) else pg.go:Disable() pg.go:SetAlpha(0.45) pg.armed = false end
+  pg.nSel = sn
+  -- 목록
+  local items, selIt = {}, nil
+  for _, it in ipairs(cur.list) do
+    local del = IC.DELETABLE[it.cat]
+    if pg.view == "all" or (pg.view == "del") == (del and true or false) then
+      local c = IC.CAT[it.cat]
+      local row = { key = it.id, raw = it, title = it.name .. (it.count > 1 and (" x" .. it.count) or ""),
+        sub = #(it.names or {}) > 0 and table.concat(it.names, ", ") or nil,
+        right = it.bank > 0 and ("은행 " .. it.bank) or nil, pill = { c and c[1] or "?", ICCol(it.cat) } }
+      if del then row.check = pg.selected[it.id] and true or false end
+      items[#items + 1] = row
+      if it.id == pg.sel then selIt = it end
+    end
+  end
+  pg.allBtn:SetShown(pg.view ~= "keep")
+  pg.P.list:SetEmpty(#cur.list == 0 and "가방에 퀘스트 아이템이 없습니다."
+    or pg.view == "del" and "지울 수 있는 퀘스트 아이템이 없습니다." or "보호하거나 아직 필요한 아이템이 없습니다.")
+  if not selIt and items[1] then selIt = items[1].raw end
+  pg.P.list.sel = selIt and selIt.id
+  pg.P.list:SetItems(items, keepOff)
+  pg.count = #items
+  if not selIt then
+    pg.P.detail:ShowItem({ empty = "완료 잔여·받을 수 없음은 미리 골라 둡니다. 포기 잔여·검증 필요는 직접 고르세요. 지운 것은 되돌릴 수 없습니다." })
+    return
+  end
+  local it = selIt
+  local c = IC.CAT[it.cat]
+  local kv = { { "분류", c and c[1] or "?", ICCol(it.cat) }, { "수량", tostring(it.count) .. (it.bank > 0 and (" (은행 " .. it.bank .. ")") or "") } }
+  if #(it.names or {}) > 0 then kv[#kv + 1] = { "관련 퀘스트", table.concat(it.names, ", ") } end
+  local lines = IC.WhyText(it)
+  table.remove(lines, 1) -- "분류: …"는 값 줄에
+  if IC.DELETABLE[it.cat] then lines[#lines + 1] = "지우기 직전에 다시 확인하고, 한 번 누를 때마다 한 칸씩 지웁니다. 지운 것은 되돌릴 수 없습니다." end
+  local on = pg.selected[it.id]
+  pg.P.detail:ShowItem({ title = it.name, sub = "아이템 #" .. tostring(it.id), kv = kv,
+    text = #lines > 0 and table.concat(lines, "\n") or nil,
+    buttons = IC.DELETABLE[it.cat] and { { on and "고른 것에서 빼기" or "지울 것으로 고르기", on and "secondary" or "primary", function()
+      pg.selected[it.id] = (not pg.selected[it.id]) or nil
+      pg.armed = false
+      KP.ICDraw(pg, true)
+    end, 140 } } or nil })
+end
+
+KP.PAGES.itemclean = {
+  cat = "item", id = "clean", title = "정리·보호", order = 30, secure = true,
+  build = ICBuild, refresh = function(pg) KP.ICRefresh(pg, true) end,
+  route = function() Route(K, "ItemCleanOpen", "item", "clean") end,
+  events = { "QUEST_TURNED_IN", "QUEST_REMOVED", "BANKFRAME_OPENED", "BANKFRAME_CLOSED" },
+}
+
+---------------------------------------------------------------------------
+-- (0.82.0) 아이템 › 업그레이드 작은 탭 [퀘스트 보상] (목록+상세형, 예전 추천 장비 창 KQGGearFrame 대신)
+--   도구줄: [추천 N] [교체 기록 N] 알약 · [기준 바꾸기](전리품 도우미 → 부 특성 → 자동 → 자체 역할 차례로)
+--   숫자 칸: 추천 · 기준 · 지금 안내 · 관심 없음 / 목록 = 보상 아이템(부위·퀘스트 / 등급·거리, 안내 중 알약)
+--   상세: 부위·지금 장비·등급·능력치 변화·퀘스트·위치 + [길 안내/안내 취소] [관심 없음]. 오른쪽 클릭 = 관심 없음
+--   계산·판정은 Gear.lua(K.GearAPI)가 예전 창과 똑같이 합니다.
+---------------------------------------------------------------------------
+local function GearBuild(parent, pg)
+  local Kt = Kit()
+  local A = K.GearAPI
+  pg.view = "rec"
+  local P = Kt.ListDetail(parent, {
+    toolbar = true, stats = 4, listTitle = "추천 보상", detailTitle = "자세히", ratio = 0.5,
+    list = { twoLine = true, rightW = 130, empty = "",
+      onSelect = function(it)
+        if it.e and A.ModifiedClick(it.e.id) then return end -- Shift 링크·Ctrl 미리보기
+        if it.e then A.Select(it.e) end
+        pg.sel = it.key
+        KP.GearDraw(pg, true)
+      end,
+      onRight = function(it)
+        if pg.view ~= "rec" or not it.e then return end
+        A.Ignore(it.e)
+        A.Ensure(true)
+        KP.GearDraw(pg, true)
+      end,
+      onEnter = function(row, it) if it.e then A.ItemTip(row, it.e.id, it.e.loc) end end,
+      onLeave = function() A.HideTip() end },
+  })
+  pg.P = P
+  pg.roleBtn = P.toolbar:SetPrimary("기준 바꾸기", function()
+    local opts, cur = A.RoleOptions(), A.RoleKey()
+    local idx = 0
+    for i, o in ipairs(opts) do if o[1] == cur then idx = i end end
+    local nx = opts[idx % #opts + 1]
+    A.SetRole(nx[1])
+    A.Ensure(true)
+    KP.GearDraw(pg, true)
+  end, 110)
+  pg.unBtn = P.listCard:AddHeadButton("관심 없음 되돌리기", "secondary", 120, function()
+    A.Unignore()
+    A.Ensure(true)
+    KP.GearDraw(pg, true)
+  end)
+  parent:HookScript("OnHide", function() A.HideTip() end)
+end
+
+local function GearStrip(t) return (Strip(t):gsub("^기준: ", ""):gsub("^역할: ", "")) end
+
+function KP.GearRefresh(pg, keepOff)
+  K.GearAPI.Ensure()
+  KP.GearDraw(pg, keepOff)
+end
+
+function KP.GearDraw(pg, keepOff)
+  local A = K.GearAPI
+  local T = Skin().T
+  local results, pending = A.Results()
+  local log = A.Log()
+  local ni = A.IgnoreCount()
+  local st = pg.P.stats
+  st:Set(1, "추천", tostring(#results), pending > 0 and ("읽는 중 " .. pending) or "지금 장비보다 좋은 보상", #results > 0 and T.success or T.muted)
+  st:Set(2, "기준", GearStrip(A.RoleLine()), "[기준 바꾸기]로 차례로 바꿈", T.info)
+  local active
+  for _, e in ipairs(results) do if A.IsActive(e) then active = e end end
+  st:Set(3, "지금 안내", active and A.Info(active).quest or "없음", active and "퀘스트 보상 길 안내 중" or "줄을 고르고 [길 안내]",
+    active and T.accent or T.muted)
+  st:Set(4, "관심 없음", tostring(ni), ni > 0 and "목록 머리에서 되돌리기" or "오른쪽 클릭으로 숨김", ni > 0 and T.warning or T.muted)
+  pg.P.toolbar:SetPills({ { "rec", "추천 " .. #results }, { "log", "교체 기록 " .. #log } }, pg.view,
+    function(key) pg.view = key pg.sel = nil KP.GearDraw(pg) end)
+  pg.unBtn:SetShown(pg.view == "rec" and ni > 0)
+  if pg.view == "log" then return KP.GearLog(pg, log, keepOff) end
+  pg.P.listCard:SetTitle("추천 보상")
+  local sel = A.Selected()
+  local items, selIt = {}, nil
+  for _, e in ipairs(results) do
+    local inf = A.Info(e)
+    local right = {}
+    right[#right + 1] = inf.grade
+    right[#right + 1] = inf.dist and (math.floor(inf.dist) .. "야드") or inf.map
+    local it = { key = A.KeyOf(e), e = e, title = inf.name .. (inf.bis and "  |cffffd100[BiS]|r" or ""),
+      sub = inf.slotShort .. " · " .. (inf.turnin and "[제출] " or "[수락] ") .. inf.quest,
+      right = table.concat(right, " · "),
+      pill = A.IsActive(e) and { "안내 중", T.accent } or (inf.soon and { inf.soon .. "레벨부터", T.warning }) or nil }
+    items[#items + 1] = it
+    if e == sel then selIt = it end
+  end
+  pg.P.list:SetEmpty(pending > 0 and "아이템 정보를 읽는 중입니다. 잠시 뒤 저절로 다시 계산합니다."
+    or "지금 착용한 장비보다 확실히 좋은 퀘스트 보상이 없습니다. 레벨이 오르거나 퀘스트를 끝내면 다시 찾아봅니다.")
+  selIt = selIt or items[1]
+  pg.sel = selIt and selIt.key or nil
+  pg.P.list.sel = pg.sel
+  pg.P.list:SetItems(items, keepOff)
+  pg.count = #items
+  if not selIt then
+    pg.P.detail:ShowItem({ empty = "줄을 누르면 여기에 보상·퀘스트·위치가 나옵니다. 오른쪽 클릭하면 관심 없음으로 숨깁니다." })
+    return
+  end
+  local e = selIt.e
+  local inf = A.Info(e)
+  local gc = InkToT(inf.gradeInk)
+  local kv = { { "부위", inf.slot }, { "지금 장비", inf.now or "없음" }, { "등급", inf.grade, gc } }
+  if inf.soon then kv[#kv + 1] = { "착용 레벨", inf.soon .. "레벨부터", T.warning } end
+  local ups, downs = {}, {}
+  for _, d in ipairs(inf.diffs) do if d[2] then ups[#ups + 1] = d[1] else downs[#downs + 1] = d[1] end end
+  if #ups > 0 then kv[#kv + 1] = { "오르는 능력치", table.concat(ups, ", "), T.success } end
+  if #downs > 0 then kv[#kv + 1] = { "내리는 능력치", table.concat(downs, ", "), T.danger } end
+  kv[#kv + 1] = { inf.turnin and "제출할 퀘스트" or "받을 퀘스트", inf.quest .. (inf.lvl and ("  (Lv" .. inf.lvl .. ")") or ""),
+    inf.turnin and T.success or T.warning }
+  if inf.pre > 0 then kv[#kv + 1] = { "선행", inf.pre .. "단계" } end
+  if inf.dungeon then kv[#kv + 1] = { "던전", inf.dungeon, T.info } end
+  kv[#kv + 1] = { "위치", tostring(inf.place or "?") .. " · " .. tostring(inf.map) }
+  if inf.x and inf.y then
+    kv[#kv + 1] = { "좌표", string.format("%.0f, %.0f", inf.x, inf.y) .. (inf.dist and ("  ·  " .. math.floor(inf.dist) .. "야드") or ""), T.info }
+  end
+  local on = A.IsActive(e)
+  pg.P.detail:ShowItem({ title = inf.name .. (inf.bis and "  |cffffd100[BiS]|r" or ""), sub = inf.slot, kv = kv,
+    text = inf.why and #inf.why > 0 and table.concat(inf.why, "\n") or nil,
+    buttons = {
+      { on and "안내 취소" or "길 안내", on and "danger" or "primary", function() A.ToggleGuide(e) KP.GearDraw(pg, true) end, 120 },
+      { "관심 없음", "secondary", function() A.Ignore(e) A.Ensure(true) KP.GearDraw(pg, true) end, 90 },
+    } })
+end
+
+-- 교체 기록 (최근이 위, 최근 60개까지)
+function KP.GearLog(pg, log, keepOff)
+  local A = K.GearAPI
+  pg.P.listCard:SetTitle("교체 기록 (최근 60개까지)")
+  local items, selIt = {}, nil
+  for i = #log, 1, -1 do
+    local r = log[i]
+    local it = { key = "log" .. i, r = r, title = A.SlotName(r.slot) .. "  " .. A.Plain(r.new or "(비움)"),
+      sub = "이전: " .. A.Plain(r.old or "(없음)"),
+      right = (r.t and r.t > 0 and date) and date("%m/%d %H:%M", r.t) or nil }
+    items[#items + 1] = it
+    if it.key == pg.sel then selIt = it end
+  end
+  pg.P.list:SetEmpty("아직 장비를 바꾼 기록이 없습니다. 장비를 바꾸면 무엇이 얼마나 달라졌는지 여기에 남습니다.")
+  selIt = selIt or items[1]
+  pg.sel = selIt and selIt.key or nil
+  pg.P.list.sel = pg.sel
+  pg.P.list:SetItems(items, keepOff)
+  pg.count = #items
+  if not selIt then
+    pg.P.detail:ShowItem({ empty = "장비를 바꾸면 여기에 남습니다." })
+    return
+  end
+  local r = selIt.r
+  pg.P.detail:ShowItem({ title = A.Plain(r.new or "(비움)"), sub = A.SlotName(r.slot),
+    kv = { { "이전", A.Plain(r.old or "(없음)") }, { "때", selIt.right or "-" } },
+    text = (r.text and r.text ~= "") and r.text or "능력치 변화 기록이 없습니다." })
+end
+
+KP.PAGES.gear = {
+  cat = "item", id = "upgrade", part = "quest", title = "퀘스트 보상", order = 30, pageTitle = "업그레이드", pageOrder = 20,
+  build = GearBuild, refresh = function(pg) KP.GearRefresh(pg, true) end,
+  route = function()
+    if rawget(K, "__kitRoute_ToggleGear") or type(K.ToggleGear) ~= "function" then return end
+    local orig = K.ToggleGear
+    K.__kitRoute_ToggleGear = orig
+    K.ToggleGear = function(...)
+      local a = Core()
+      if E.Embedded() and a then
+        local shown, c, i, part = a.MainState()
+        if shown and c == "item" and i == "upgrade" and part == "quest" then a.CloseMain() else Dirty("item", "upgrade") a.OpenMain("item", "upgrade", "quest") end
+        return
+      end
+      return orig(...)
+    end
+  end,
+}
+
+---------------------------------------------------------------------------
+-- 등록
+---------------------------------------------------------------------------
+local evFrame
+local function Register()
+  local a = Core()
+  if type(a) ~= "table" or type(a.RegisterPage) ~= "function" or not Kit() then return false end
+  if KP.registered then return true end
+  KP.registered = true
+  local watch = {}
+  for key, def in pairs(KP.PAGES) do
+    if E.NATIVE and E.NATIVE[key] then
+      local reg = { title = def.title, order = def.order, module = "KQuestGuide", secure = def.secure,
+        tick = false, -- 2초마다 다시 계산하지 않고 events로 MarkPageDirty
+        build = function(parent, pg) KP.pg[key] = pg def.build(parent, pg) end,
+        refresh = function(pg) local ok, err = pcall(def.refresh, pg) if not ok then Print("화면 오류(" .. def.title .. "): " .. tostring(err)) end end }
+      if def.part then
+        -- (0.82.0) 작은 탭: 페이지(업그레이드)의 2초 갱신으로 다시 그림(바뀐 것이 있을 때만 다시 계산)
+        reg.pageTitle, reg.pageOrder = def.pageTitle, def.pageOrder
+        if type(a.RegisterPagePart) == "function" then a.RegisterPagePart(def.cat, def.id, def.part, reg) end
+      else
+        a.RegisterPage(def.cat, def.id, reg)
+      end
+      if def.route then def.route() end
+      for _, ev in ipairs(def.events or {}) do
+        watch[ev] = watch[ev] or {}
+        table.insert(watch[ev], def)
+      end
+    end
+  end
+  -- 자료가 바뀌면 그 페이지를 "다시 그릴 것"으로 표시(보일 때 코어가 다시 그림)
+  evFrame = CreateFrame("Frame")
+  for ev in pairs(watch) do pcall(evFrame.RegisterEvent, evFrame, ev) end
+  evFrame:SetScript("OnEvent", function(_, ev)
+    for _, def in ipairs(watch[ev] or {}) do
+      if not def.check or def.check(ev) then Dirty(def.cat, def.id) end
+    end
+  end)
+  return true
+end
+KP.Register = Register
+
+if not Register() then
+  local w = CreateFrame("Frame")
+  w:RegisterEvent("PLAYER_LOGIN")
+  w:SetScript("OnEvent", function(self)
+    self:UnregisterEvent("PLAYER_LOGIN")
+    Register()
+  end)
+end

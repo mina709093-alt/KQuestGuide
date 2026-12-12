@@ -5,6 +5,7 @@
 --   · KQuestGuide.lua는 고치지 않습니다(바깥 local 한도). 명령은 TraceCommand를 감싸서 받습니다(TraceShare.lua와 같은 방식).
 --   · 접속 때는 아무것도 만들지 않습니다. 창을 처음 열 때 검색 목록을 한 번 만듭니다.
 --   · 창은 HIGH 층에 둡니다(시각 QA 2026-12-11: 낮은 층의 창 위로 유닛 프레임·행동 단추가 그려짐).
+--   · (0.73.0) C안 목록+상세 창으로 넓힘: 탭 [안내 순서][진행 중][이 지역][찾기], KQG.Skin 토큰 사용. ≡ 메뉴 "퀘스트 목록·찾기"로도 엶
 local K = KQG
 if type(K) ~= "table" then return end
 
@@ -12,9 +13,7 @@ local QS = {}
 K.QuestSearch = QS
 
 QS.MAX = 200          -- 결과 최대 개수
-QS.ROWS = 14          -- 한 화면 줄 수
 QS.DELAY = 0.2        -- 글자를 친 뒤 검색까지 기다리는 시간(초)
-QS.GOLD = { 0.851, 0.706, 0.353 }   -- 4차 디자인 C안 강조색 #D9B45A
 
 -- 종족 비트(UnitRace 번호 - 1) → 진영. 시작 NPC의 진영 값이 빈 퀘스트가 있어 종족 비트를 먼저 봅니다.
 QS.RACE_A = { [0] = true, [2] = true, [3] = true, [6] = true, [10] = true, [21] = true }
@@ -287,6 +286,36 @@ function QS.Detail(id)
   return lines
 end
 
+-- (0.80.0) 상세를 값 줄로 (통합 창 카드 페이지용): { state, reasons = { 글 }, kv = { { 라벨, 값 } }, skipped }
+function QS.DetailInfo(id)
+  local r = Q()[id]
+  if not r then return nil end
+  local f = F()
+  local st, why = QS.State(id)
+  local o = { state = st, reasons = {}, kv = {} }
+  for _, e in ipairs(why) do o.reasons[#o.reasons + 1] = QS.ReasonText(e) end
+  local zn = ZoneName(r[f.ZONE])
+  o.kv[#o.kv + 1] = { "레벨", (r[f.LVL] or 0) .. " (받기 " .. (r[f.MIN] or 1) .. ")" }
+  if zn ~= "" then o.kv[#o.kv + 1] = { "지역", zn } end
+  local s, e = r[f.START], r[f.END]
+  if type(s) == "table" and s[6] then
+    local m = K.UiMapOf and K.UiMapOf(s[3])
+    o.kv[#o.kv + 1] = { "받는 곳", tostring(s[6]) .. ((m and K.MapName) and (" · " .. K.MapName(m)) or "") }
+  end
+  if type(e) == "table" and e[6] then o.kv[#o.kv + 1] = { "제출", tostring(e[6]) } end
+  local ch = K.PrereqChain and K.PrereqChain(id)
+  if type(ch) == "table" and #ch > 1 then
+    local n = {}
+    for _, p in ipairs(ch) do n[#n + 1] = QN(p) end
+    o.chain = table.concat(n, " → ")
+  end
+  local nx = r[f.NEXT]
+  if nx then o.kv[#o.kv + 1] = { "다음 퀘스트", QN(nx) } end
+  local d = DB()
+  o.skipped = ((d and d.skipped and d.skipped[id]) or (K.autoSkip and K.autoSkip[id])) and true or false
+  return o
+end
+
 -- 길 안내: 진행 중이면 경로 안내, 선행이 남았으면 사슬의 첫 퀘스트, 아니면 시작 NPC
 function QS.Guide(id)
   local r = Q()[id]
@@ -322,60 +351,126 @@ function QS.Unskip(id)
 end
 
 -- 창 ----------------------------------------------------------------------
+-- (0.73.0) C안 목록+상세 창: 위쪽 탭 [안내 순서][진행 중][이 지역][찾기], 왼쪽 목록, 오른쪽 상세 카드.
+--   토큰은 KQG.Skin.T(색)·TYPE(글자)를 읽습니다. 퀘스트 화면 정체성 색은 청록(선택 막대·탭 밑줄)에만 씁니다.
 
 local win
-local view = { list = {}, off = 0, sel = nil, state = "all", anySide = false, q = "" }
+local view = { list = {}, off = 0, sel = nil, state = "all", anySide = false, q = "", tab = "find" }
 local pending = 0
 
-local function Ink(fs, c) fs:SetTextColor(c[1], c[2], c[3]) end
-local function Font(fs, bold, size)
-  local S = K.Skin
-  local path = S and (bold and S.FONT_B or S.FONT_R)
-  if not (path and pcall(fs.SetFont, fs, path, size, "")) then fs:SetFontObject(GameFontHighlightSmall) end
+QS.TABS = { { "guide", "안내 순서" }, { "log", "진행 중" }, { "zone", "이 지역" }, { "find", "찾기" } }
+QS.W, QS.H, QS.ROW_H, QS.DETAIL_W = 720, 470, 26, 270
+QS.ROWS = 12
+
+local function TK() local S = K.Skin return S and S.T end
+-- 상태 → 배지 글과 색 (색만으로 구분하지 않도록 글을 같이 씀)
+local function StateLook(st)
+  local T = TK() or {}
+  if st == "ok" then return "가능", T.success end
+  if st == "inlog" then return "진행", T.quest end
+  if st == "done" then return "완료", T.muted end
+  return "불가", T.danger
 end
 
-local function Button(parent, text, w)
+local function Item(id)
+  local r = Q()[id]
+  local f = F()
+  return { id = id, name = (r and r[f.NAME]) or QN(id), lvl = (r and r[f.LVL]) or 0,
+    zone = r and ZoneName(r[f.ZONE]) or "", npc = "", state = (QS.State(id)) }
+end
+
+local function ByLevel(a, b) if a.lvl ~= b.lvl then return a.lvl < b.lvl end return a.id < b.id end
+
+-- 탭별 목록
+function QS.TabList(tab)
+  local out = {}
+  if tab == "guide" then
+    local ids = K.StepQuestOrder and K.StepQuestOrder() or {}
+    for _, id in ipairs(ids) do if #out < QS.MAX then out[#out + 1] = Item(id) end end
+    return out
+  end
+  if tab == "log" then
+    for id in pairs((K.LogSet and K.LogSet()) or {}) do
+      if type(id) == "number" then out[#out + 1] = Item(id) end
+    end
+    table.sort(out, ByLevel)
+    return out
+  end
+  if tab == "zone" then
+    local m = C_Map and C_Map.GetBestMapForUnit and C_Map.GetBestMapForUnit("player")
+    if type(m) ~= "number" or (issecretvalue and issecretvalue(m)) then return out end
+    local f = F()
+    for id, r in pairs(Q()) do
+      if type(id) == "number" and type(r) == "table" and K.UiMapOf and K.UiMapOf(r[f.ZONE]) == m then
+        local st = QS.State(id)
+        if st == "ok" or st == "inlog" then
+          out[#out + 1] = Item(id)
+          if #out >= QS.MAX then break end
+        end
+      end
+    end
+    table.sort(out, ByLevel)
+    return out
+  end
+  return nil
+end
+
+local function Btn(parent, text, kind, w, h)
+  local S = K.Skin
+  if S and S.NewButton then return S.NewButton(parent, text, kind, w, h) end
   local b = CreateFrame("Button", nil, parent, "UIPanelButtonTemplate")
-  b:SetSize(w or 90, 22)
+  b:SetSize(w or 90, h or 22)
   b:SetText(text)
-  if K.Skin then K.Skin.FlatButton(b) end
+  b.SetLabel = function(self, s) self:SetText(s) end
+  b.GetLabel = function(self) return self:GetText() end
   return b
 end
 
 function QS.Render()
   if not win then return end
+  local S, T = K.Skin, TK()
   local list = view.list
   local maxOff = math.max(0, #list - QS.ROWS)
   if view.off > maxOff then view.off = maxOff end
   for i, row in ipairs(win.rows) do
     local it = list[view.off + i]
     if it then
-      local st = QS.STATE[it.state]
+      local txt, col = StateLook(it.state)
       row.id = it.id
-      row.dot:SetText("●")
-      Ink(row.dot, st[2])
+      S.SetPill(row.pill, txt, col)
       row.name:SetText(it.name)
+      S.Ink(row.name, it.state == "done" and T.text2 or T.text)
       row.lvl:SetText(it.lvl > 0 and tostring(it.lvl) or "-")
       row.zone:SetText(it.zone ~= "" and it.zone or it.npc)
-      if K.Skin then K.Skin.Solid(row.bg, QS.GOLD, (it.id == view.sel) and 0.18 or 0) end
+      S.SelectRow(row, it.id == view.sel, "quest")
       row:Show()
     else
       row.id = nil
       row:Hide()
     end
   end
+  for _, tb in ipairs(win.tabs) do
+    local on = tb.key == view.tab
+    S.Ink(tb.cText, on and T.text or T.text2)
+    S.Solid(tb.line, T.quest, on and 1 or 0)
+  end
+  local find = view.tab == "find"
+  win.box:SetShown(find)
+  win.filter:SetShown(find)
+  win.side:SetShown(find)
   local n = #list
-  win.count:SetText(n == 0 and (view.q == "" and "이름 · NPC · 지역 · 레벨(20-30) · 번호로 찾습니다" or "찾은 퀘스트가 없습니다")
+  local empty = { guide = "지금 안내 중인 퀘스트가 없습니다", log = "퀘스트 목록이 비어 있습니다", zone = "이 지역에서 받을 수 있거나 진행 중인 퀘스트가 없습니다" }
+  win.count:SetText(n == 0 and (find and (view.q == "" and "이름 · NPC · 지역 · 레벨(20-30) · 번호로 찾습니다" or "찾은 퀘스트가 없습니다") or empty[view.tab] or "")
     or (n .. "개" .. (view.cut and (" (앞의 " .. QS.MAX .. "개만)") or "") .. (n > QS.ROWS and "  · 휠로 넘기기" or "")))
-  win.filter:SetText(QS.FILTER_NAME[view.state])
-  win.side:SetText(view.anySide and "진영: 전체" or "진영: 내 진영")
+  win.filter:SetLabel(QS.FILTER_NAME[view.state])
+  win.side:SetLabel(view.anySide and "진영: 전체" or "진영: 내 진영")
   local sel = view.sel
   if sel and Q()[sel] then
     win.dname:SetText(QN(sel))
     local lines = QS.Detail(sel)
     local st = QS.State(sel)
     win.dstate:SetText(table.remove(lines, 1))
-    Ink(win.dstate, QS.STATE[st][2])
+    S.Ink(win.dstate, (select(2, StateLook(st))))
     win.dtext:SetText(table.concat(lines, "\n"))
     win.go:Show()
     local d = DB()
@@ -390,8 +485,13 @@ function QS.Render()
 end
 
 function QS.Run(q)
-  view.q = q or ""
-  view.list, view.cut = QS.Search(view.q, { state = view.state, anySide = view.anySide })
+  if q ~= nil then view.q = q end
+  local tl = view.tab ~= "find" and QS.TabList(view.tab)
+  if tl then
+    view.list, view.cut = tl, false
+  else
+    view.list, view.cut = QS.Search(view.q, { state = view.state, anySide = view.anySide })
+  end
   view.off = 0
   if view.sel then
     local keep = false
@@ -402,39 +502,46 @@ function QS.Run(q)
   QS.Render()
 end
 
+function QS.SetTab(key)
+  view.tab = key
+  view.sel = nil
+  QS.Run()
+end
+
 local function Build()
   local S = K.Skin
-  win = CreateFrame("Frame", "KQGQuestSearchFrame", UIParent, "BackdropTemplate")
-  win:SetSize(640, 430)
+  local T = S.T
+  win = CreateFrame("Frame", "KQGQuestSearchFrame", UIParent)
+  win:SetSize(QS.W, QS.H)
   win:SetPoint("CENTER", 0, 40)
-  if win.SetBackdrop then
-    win:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8x8", edgeFile = "Interface\\Buttons\\WHITE8x8", edgeSize = 1 })
-    win:SetBackdropColor(0.078, 0.078, 0.090, 0.97)
-    win:SetBackdropBorderColor(QS.GOLD[1], QS.GOLD[2], QS.GOLD[3], 0.35)
-  end
-  win:SetMovable(true); win:EnableMouse(true); win:RegisterForDrag("LeftButton")
-  win:SetScript("OnDragStart", win.StartMoving); win:SetScript("OnDragStop", win.StopMovingOrSizing)
-  win:SetFrameStrata("HIGH"); win:SetToplevel(true); win:SetClampedToScreen(true)
+  S.Window(win, { title = "퀘스트" })
   if UISpecialFrames then tinsert(UISpecialFrames, "KQGQuestSearchFrame") end
 
-  local line = win:CreateTexture(nil, "ARTWORK")
-  line:SetPoint("TOPLEFT", 1, -1); line:SetPoint("TOPRIGHT", -1, -1); line:SetHeight(2)
-  if S then S.Solid(line, QS.GOLD, 1) end
+  -- 탭 (밑줄형)
+  win.tabs = {}
+  local prev
+  for _, def in ipairs(QS.TABS) do
+    local tb = CreateFrame("Button", nil, win)
+    tb:SetSize(84, 28)
+    if prev then tb:SetPoint("LEFT", prev, "RIGHT", 4, 0) else tb:SetPoint("TOPLEFT", win, "TOPLEFT", 12, -42) end
+    tb.key = def[1]
+    tb.cText = S.Text(tb, true, S.TYPE.bodyS, T.text2)
+    tb.cText:SetPoint("CENTER", tb, "CENTER", 0, 1)
+    tb.cText:SetJustifyH("CENTER")
+    tb.cText:SetText(def[2])
+    tb.line = tb:CreateTexture(nil, "ARTWORK")
+    tb.line:SetPoint("BOTTOMLEFT", tb, "BOTTOMLEFT", 6, 0)
+    tb.line:SetPoint("BOTTOMRIGHT", tb, "BOTTOMRIGHT", -6, 0)
+    tb.line:SetHeight(2)
+    tb:SetScript("OnClick", function(self) QS.SetTab(self.key) end)
+    win.tabs[#win.tabs + 1] = tb
+    prev = tb
+  end
 
-  local title = win:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-  title:SetPoint("TOPLEFT", 14, -12)
-  if S then S.Title(title, 15) end
-  title:SetText("퀘스트 찾기")
-
-  local close = CreateFrame("Button", nil, win, "UIPanelCloseButton")
-  close:SetSize(20, 20)
-  close:SetPoint("TOPRIGHT", -8, -9)
-  if S then S.FlatButton(close, "X") end
-
-  local box = CreateFrame("EditBox", "KQGQuestSearchBox", win, "InputBoxTemplate")
-  box:SetSize(300, 22)
-  box:SetPoint("TOPLEFT", 20, -40)
-  box:SetAutoFocus(false)
+  -- 찾기 줄 (찾기 탭에서만)
+  -- (0.75.0) 시각 QA M2: InputBoxTemplate 누런 테두리 → B안 입력칸(S.Input)
+  local box = S.Input(win, 250, 24, "KQGQuestSearchBox")
+  box:SetPoint("TOPLEFT", win, "TOPLEFT", 14, -77)
   box:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
   box:SetScript("OnEnterPressed", function(self) self:ClearFocus() QS.Run(self:GetText()) end)
   box:SetScript("OnTextChanged", function(self, user)
@@ -445,106 +552,102 @@ local function Build()
   end)
   win.box = box
 
-  local filter = Button(win, "", 110)
-  filter:SetPoint("LEFT", box, "RIGHT", 10, 0)
+  local filter = Btn(win, "", "secondary", 96, 24)
+  filter:SetPoint("LEFT", box, "RIGHT", 8, 0)
   filter:SetScript("OnClick", function()
     local i = 1
     for k, v in ipairs(QS.FILTERS) do if v == view.state then i = k end end
     view.state = QS.FILTERS[i % #QS.FILTERS + 1]
-    QS.Run(view.q)
+    QS.Run()
   end)
   win.filter = filter
 
-  local side = Button(win, "", 110)
+  local side = Btn(win, "", "secondary", 96, 24)
   side:SetPoint("LEFT", filter, "RIGHT", 6, 0)
-  side:SetScript("OnClick", function() view.anySide = not view.anySide QS.Run(view.q) end)
+  side:SetScript("OnClick", function() view.anySide = not view.anySide QS.Run() end)
   win.side = side
 
   -- 목록 (왼쪽)
+  local LW = QS.W - QS.DETAIL_W - 36
   local listF = CreateFrame("Frame", nil, win)
-  listF:SetPoint("TOPLEFT", 12, -72)
-  listF:SetSize(360, QS.ROWS * 22)
+  listF:SetPoint("TOPLEFT", win, "TOPLEFT", 12, -110)
+  listF:SetSize(LW, QS.ROWS * QS.ROW_H)
   listF:EnableMouseWheel(true)
   listF:SetScript("OnMouseWheel", function(_, d)
     view.off = math.max(0, view.off - d * 3)
     QS.Render()
   end)
+  win.list = listF
   win.rows = {}
   for i = 1, QS.ROWS do
     local row = CreateFrame("Button", nil, listF)
-    row:SetSize(360, 22)
-    row:SetPoint("TOPLEFT", 0, -(i - 1) * 22)
-    row.bg = row:CreateTexture(nil, "BACKGROUND")
-    row.bg:SetAllPoints(row)
+    row:SetSize(LW, QS.ROW_H)
+    row:SetPoint("TOPLEFT", 0, -(i - 1) * QS.ROW_H)
     local hl = row:CreateTexture(nil, "HIGHLIGHT")
     hl:SetAllPoints(row)
-    if S then S.Solid(hl, { 1, 1, 1 }, 0.06) end
-    row.dot = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    row.dot:SetPoint("LEFT", 6, 0)
-    row.name = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    row.name:SetPoint("LEFT", 22, 0); row.name:SetWidth(200); row.name:SetJustifyH("LEFT"); row.name:SetWordWrap(false)
-    Font(row.name, false, 12)
-    if S then Ink(row.name, S.INK.text) end
-    row.lvl = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    row.lvl:SetPoint("LEFT", 226, 0); row.lvl:SetWidth(26); row.lvl:SetJustifyH("RIGHT")
-    Font(row.lvl, false, 12)
-    Ink(row.lvl, QS.GOLD)
-    row.zone = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    row.zone:SetPoint("LEFT", 260, 0); row.zone:SetWidth(96); row.zone:SetJustifyH("LEFT"); row.zone:SetWordWrap(false)
-    Font(row.zone, false, 11)
-    if S then Ink(row.zone, S.INK.label) end
+    S.Solid(hl, T.bg3, 1)
+    row.pill = S.Pill(row)
+    row.pill:SetPoint("LEFT", row, "LEFT", 8, 0)
+    row.name = S.Text(row, false, S.TYPE.body, T.text)
+    row.name:SetPoint("LEFT", row, "LEFT", 50, 0)
+    row.name:SetWidth(LW - 50 - 150)
+    pcall(row.name.SetWordWrap, row.name, false)
+    row.lvl = S.Text(row, true, S.TYPE.bodyS, T.gold)
+    row.lvl:SetPoint("LEFT", row, "LEFT", LW - 146, 0)
+    row.lvl:SetWidth(26)
+    row.lvl:SetJustifyH("RIGHT")
+    row.zone = S.Text(row, false, S.TYPE.caption, T.text2)
+    row.zone:SetPoint("LEFT", row, "LEFT", LW - 112, 0)
+    row.zone:SetWidth(106)
+    pcall(row.zone.SetWordWrap, row.zone, false)
     row:SetScript("OnClick", function(self) if self.id then view.sel = self.id QS.Render() end end)
     win.rows[i] = row
   end
 
-  local count = win:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-  count:SetPoint("BOTTOMLEFT", 16, 14)
-  Font(count, false, 11)
-  if S then Ink(count, S.INK.label) end
-  win.count = count
+  win.count = S.Text(win, false, S.TYPE.caption, T.muted)
+  win.count:SetPoint("BOTTOMLEFT", win, "BOTTOMLEFT", 16, 14)
 
-  -- 상세 (오른쪽 카드)
-  local card = CreateFrame("Frame", nil, win)
-  card:SetPoint("TOPLEFT", 384, -72)
-  card:SetPoint("BOTTOMRIGHT", -12, 12)
-  local cbg = card:CreateTexture(nil, "BACKGROUND")
-  cbg:SetAllPoints(card)
-  if S then S.Solid(cbg, { 1, 1, 1 }, 0.04) end
-  local dname = card:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-  dname:SetPoint("TOPLEFT", 10, -10); dname:SetWidth(222); dname:SetJustifyH("LEFT")
-  Font(dname, true, 13)
-  local dstate = card:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-  dstate:SetPoint("TOPLEFT", dname, "BOTTOMLEFT", 0, -6)
-  Font(dstate, true, 12)
-  local dtext = card:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-  dtext:SetPoint("TOPLEFT", dstate, "BOTTOMLEFT", 0, -8); dtext:SetWidth(222)
-  dtext:SetJustifyH("LEFT"); dtext:SetJustifyV("TOP")
-  if dtext.SetSpacing then dtext:SetSpacing(3) end
-  Font(dtext, false, 12)
-  if S then Ink(dtext, S.INK.text) end
-  win.dname, win.dstate, win.dtext = dname, dstate, dtext
+  -- 상세 카드 (오른쪽)
+  local card = S.Card(win)
+  card:SetPoint("TOPLEFT", win, "TOPRIGHT", -(QS.DETAIL_W + 12), -78)
+  card:SetPoint("BOTTOMRIGHT", win, "BOTTOMRIGHT", -12, 12)
+  win.card = card
+  win.dname = S.Text(card, true, S.TYPE.titleM, T.text)
+  win.dname:SetPoint("TOPLEFT", card, "TOPLEFT", 12, -12)
+  win.dname:SetWidth(QS.DETAIL_W - 24)
+  win.dstate = S.Text(card, true, S.TYPE.bodyS, T.text2)
+  win.dstate:SetPoint("TOPLEFT", win.dname, "BOTTOMLEFT", 0, -6)
+  win.dtext = S.Text(card, false, S.TYPE.bodyS, T.text2)
+  win.dtext:SetPoint("TOPLEFT", win.dstate, "BOTTOMLEFT", 0, -10)
+  win.dtext:SetWidth(QS.DETAIL_W - 24)
+  win.dtext:SetJustifyV("TOP")
+  if win.dtext.SetSpacing then win.dtext:SetSpacing(3) end
 
-  local go = Button(card, "길 안내", 100)
-  go:SetPoint("BOTTOMLEFT", 10, 10)
-  go:SetScript("OnClick", function() if view.sel then QS.Guide(view.sel) end end)
-  win.go = go
-  local unskip = Button(card, "건너뛰기 해제", 110)
-  unskip:SetPoint("LEFT", go, "RIGHT", 6, 0)
-  unskip:SetScript("OnClick", function()
+  win.go = Btn(card, "길 안내", "primary", 110, 30)
+  win.go:SetPoint("BOTTOMLEFT", card, "BOTTOMLEFT", 12, 12)
+  win.go:SetScript("OnClick", function() if view.sel then QS.Guide(view.sel) end end)
+  win.unskip = Btn(card, "건너뛰기 해제", "secondary", 110, 30)
+  win.unskip:SetPoint("LEFT", win.go, "RIGHT", 8, 0)
+  win.unskip:SetScript("OnClick", function()
     if view.sel and QS.Unskip(view.sel) then Say("「" .. QN(view.sel) .. "」 건너뛰기를 풀었습니다.") end
     QS.Render()
   end)
-  win.unskip = unskip
 
   win:SetScript("OnHide", function() pending = pending + 1 end)
   win:Hide()
 end
 
-function QS.Open(q)
+-- q가 있으면 찾기 탭, tab을 주면 그 탭
+function QS.Open(q, tab)
   if not win then Build() end
-  if q and q ~= "" then win.box:SetText(q) end
+  if q and q ~= "" then
+    win.box:SetText(q)
+    view.tab = "find"
+  elseif tab then
+    view.tab = tab
+  end
   win:Show()
-  QS.Run(q and q ~= "" and q or win.box:GetText() or "")
+  if view.tab == "find" then QS.Run(q and q ~= "" and q or win.box:GetText() or "") else QS.Run() end
 end
 
 function QS.Toggle(q)

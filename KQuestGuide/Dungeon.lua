@@ -762,6 +762,20 @@ local order = {} -- (0.43.0) 왼쪽 목록 순서: 지금 가기 좋은 던전�
 local W, H, LEFT_W = 600, 540, 190
 local LROWS, ROW_H = 17, 22
 local LIST_TOP, LIST_BOTTOM = -164, -488 -- 오른쪽 퀘스트 목록 자리 (창 위에서). (0.46.0) 준비 요약 줄 때문에 -150에서 내림
+-- (0.78.0) 통합 창(모험 › 던전) 안 넓은 배치: 배율 0.9로 줄여 왼쪽에 두지 않고 페이지 전체에 폄(AGENTS.md 0절).
+--   오른쪽 퀘스트 카드는 페이지 폭, 목록 아래 끝은 창 높이 기준, 왼쪽 던전 줄은 15줄(범례가 아래 안내 글과 겹치지 않게)
+local DW = { on = false, lrows = LROWS }
+local function ListBottom()
+  if DW.on and win and win.GetHeight then
+    local h = tonumber(win:GetHeight()) or 0
+    if h > 200 then return -(h - 52) end
+  end
+  return LIST_BOTTOM
+end
+local function RightW()
+  local w = DW.on and win and win.GetWidth and tonumber(win:GetWidth()) or 0
+  return (w > W and w or W) - LEFT_W
+end
 local QROW_H, SEC_H, POOL = 34, 22, 16
 
 -- (0.37.0) 수락 위치 필터: "all" | "ext" | "int" | (0.46.0) "boss" 보스별 (저장 칸 dungeonFilter, 없으면 전체)
@@ -1077,12 +1091,12 @@ local RenderRight
 local function RenderLeft()
   local level = UnitLevel("player") or 1
   BuildOrder(level)
-  local maxOff = math.max(0, #order - LROWS)
+  local maxOff = math.max(0, #order - DW.lrows)
   if offL > maxOff then offL = maxOff end
   if offL < 0 then offL = 0 end
   for i = 1, LROWS do
     local row = win.left[i]
-    local o = order[i + offL]
+    local o = i <= DW.lrows and order[i + offL] or nil
     row.d = o and o.d
     if o then
       local d = o.d
@@ -1207,7 +1221,7 @@ RenderRight = function()
   end
   win.prog:SetText(total > 0 and (string.format("%d개 중 %d 완료 · 받음 %d", total, dn, got) .. (nw > 0 and (" · 검증 대기 " .. nw) or ""))
     or "내가 받을 수 있는 퀘스트가 없습니다.")
-  win.bar:SetWidth(math.max(1, (W - LEFT_W - 26) * (total > 0 and dn / total or 0)))
+  win.bar:SetWidth(math.max(1, (RightW() - 26) * (total > 0 and dn / total or 0)))
   Shown(win.bar, total > 0 and dn > 0)
   -- (0.46.0) 준비 요약 줄과 보스별 탭 숫자 (거르기 전 줄 기준)
   if total > 0 and dn < total then
@@ -1260,10 +1274,11 @@ RenderRight = function()
     local it = list[i + offset]
     -- (0.69.0) 카드 높이가 줄마다 달라서 먼저 그려 보고 자리를 봄. 넘치면 이 줄부터 숨김
     local h = it and not full and LayoutQuestRow(row, it, level, d.key, d)
-    if h and y - h + (it.section and 0 or CARD_GAP) < LIST_BOTTOM then full = true end
+    if h and y - h + (it.section and 0 or CARD_GAP) < ListBottom() then full = true end
     if h and not full then
       row:ClearAllPoints()
       row:SetPoint("TOPLEFT", win, "TOPLEFT", LEFT_W + 8, y)
+      if DW.on then row:SetPoint("TOPRIGHT", win, "TOPRIGHT", -10, y) else row:SetWidth(W - LEFT_W - 10) end
       y = y - h
       row:Show()
       shown = shown + 1
@@ -1306,8 +1321,8 @@ end
 local function ScrollLeft(dlt) offL = offL - dlt * 3 RenderLeft() end
 local function ScrollRight(dlt) offset = offset - dlt * 3 RenderRight() end
 
-local function QuestTip(self)
-  local it = self.item
+local function QuestTip(self, itArg)
+  local it = itArg or self.item
   if not it then return end
   -- (0.47.0) 보스 제목 줄: 그 보스의 드롭 평가
   if it.section then
@@ -1399,8 +1414,9 @@ local function QuestTip(self)
 end
 
 -- (0.47.0) 칸별 장비 비교 툴팁 (RenderRight가 win.cmpData에 넣어 둔 SlotCompare 결과)
-local function CompareTip(self)
-  local data = win and win.cmpData or {}
+local function CompareTip(self, snap)
+  local data = (snap and snap.cmpData) or (win and win.cmpData) or {}
+  local cev, cevn = (snap and snap.cmpEV) or (win and win.cmpEV) or 0, (snap and snap.cmpEVN) or (win and win.cmpEVN) or 0
   GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
   GameTooltip:AddLine("칸별 장비 비교 (내 기준)", 1, 1, 1)
   if #data == 0 then
@@ -1420,8 +1436,8 @@ local function CompareTip(self)
     end
   end
   -- (0.48.0) 보스 드롭 기대값: 한 번 돌 때 평균으로 얻는 점수 (확률이 있는 추천 드롭만)
-  if (win.cmpEVN or 0) > 0 then
-    GameTooltip:AddLine(string.format("보스 드롭 기대값: 한 번 돌면 평균 +%.1f점 (추천 드롭 %d개의 점수 차 × 떨어질 확률)", win.cmpEV or 0, win.cmpEVN),
+  if cevn > 0 then
+    GameTooltip:AddLine(string.format("보스 드롭 기대값: 한 번 돌면 평균 +%.1f점 (추천 드롭 %d개의 점수 차 × 떨어질 확률)", cev, cevn),
       S.INK.blue[1], S.INK.blue[2], S.INK.blue[3], true)
   end
   if judgePending > 0 then
@@ -1434,10 +1450,10 @@ local function CompareTip(self)
   GameTooltip:Show()
 end
 
-local function DungeonTip(self)
-  local d = self.d
+local function DungeonTip(self, dArg)
+  local d = dArg or self.d
   if not d then return end
-  if d.key ~= sel then Solid(self.bg, 1, 1, 1, 0.05) end
+  if not dArg and self.bg and d.key ~= sel then Solid(self.bg, 1, 1, 1, 0.05) end
   GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
   GameTooltip:AddLine(DName(d), 1, 1, 1)
   if d.lv and d.lv[1] > 0 then GameTooltip:AddLine(string.format("입장 %d레벨 · 권장 %d~%d레벨", d.lv[1], d.lv[2], d.lv[3]), C_TEXT[1], C_TEXT[2], C_TEXT[3]) end
@@ -1525,7 +1541,7 @@ local function Build()
     row:EnableMouseWheel(true)
     row:SetScript("OnMouseWheel", function(_, dlt) ScrollLeft(dlt) end)
     row:SetScript("OnClick", function(self) if self.d then Select(self.d.key) end end)
-    row:SetScript("OnEnter", DungeonTip)
+    row:SetScript("OnEnter", function(self) DungeonTip(self) end)
     row:SetScript("OnLeave", function(self)
       if self.d and self.d.key ~= sel then Solid(self.bg, 0, 0, 0, 0) end
       GameTooltip:Hide()
@@ -1535,6 +1551,7 @@ local function Build()
   -- 색 점 설명
   local legend = SetF(win:CreateFontString(nil, "OVERLAY"), 10)
   legend:SetPoint("TOPLEFT", 12, -62 - LROWS * ROW_H - 8)
+  win.legend = legend
   legend:SetWidth(LEFT_W - 20)
   legend:SetJustifyH("LEFT")
   Ink(legend, C_MUTED)
@@ -1715,7 +1732,10 @@ local function Build()
     local x = GetCursorPosition() / (win:GetEffectiveScale() or 1)
     if x < (win:GetLeft() or 0) + LEFT_W then ScrollLeft(dlt) else ScrollRight(dlt) end
   end)
-  HLine(-(H - 40))
+  -- (0.78.0) 아래 선은 창 아래 기준(따로 뜬 창은 같은 자리 -(H - 40), 통합 창에서는 페이지 높이를 따라감)
+  local bl = win:CreateTexture(nil, "BORDER")
+  bl:SetPoint("BOTTOMLEFT", 0, 40) bl:SetPoint("BOTTOMRIGHT", 0, 40) bl:SetHeight(1)
+  Solid(bl, 1, 1, 1, 0.06)
   local hint = SetF(win:CreateFontString(nil, "OVERLAY"), 10)
   hint:SetPoint("BOTTOMLEFT", 14, 24)
   Ink(hint, C_MUTED)
@@ -1744,7 +1764,7 @@ local function Toggle()
     -- 고른 던전이 목록에서 보이게 왼쪽 목록 위치를 맞춤
     BuildOrder(UnitLevel("player") or 1)
     offL = 0
-    for i, o in ipairs(order) do if o.d.key == key then offL = math.max(0, i - math.floor(LROWS / 2)) end end
+    for i, o in ipairs(order) do if o.d.key == key then offL = math.max(0, i - math.floor(DW.lrows / 2)) end end
     Select(key)
   end
 end
@@ -1922,3 +1942,150 @@ KQG.IsDungeonZone = function(area)
   if START_ALIAS[area] then return true end
   return dungeonSet[ZONE_ALIAS[area] or area] == true
 end
+
+-- (0.78.0) 통합 창 모험 › 던전 넓은 배치 켜기/끄기 (MainPages.lua dungeon onDock). 떼면 600×540 원래 배치
+function KQG.DungeonSetWide(on)
+  DW.on = on and true or false
+  DW.lrows = DW.on and (LROWS - 2) or LROWS
+  if win then
+    if win.legend then
+      win.legend:ClearAllPoints()
+      win.legend:SetPoint("TOPLEFT", 12, -62 - DW.lrows * ROW_H - 8)
+    end
+    if win.bg then win.bg:SetShown(not DW.on) end
+    if win:IsShown() and sel then
+      RenderLeft()
+      RenderRight()
+    end
+  end
+  return DW.on
+end
+KQG.DungeonWide = function() return DW.on, DW.lrows, ListBottom() end -- 시험용
+
+-- (0.80.0) 통합 창 모험 › 던전 카드 페이지(KitPages.lua)용 읽기·조작 함수. 따로 뜨는 던전 창과 같은 판정·순서·상태(sel·view·expanded)를 씁니다.
+--   화면을 그리지 않고 자료만 돌려줍니다. 길 안내·펼치기 같은 조작은 예전 창의 줄 누르기와 같은 규칙입니다.
+local API = {}
+KQG.DungeonAPI = API
+function API.Ready() return #DD > 0 end
+function API.DB() return db() end
+function API.Level() return UnitLevel("player") or 1 end
+-- 왼쪽 목록 순서(지금 가기 좋은 던전부터): { d, cls, dn, tt }
+function API.Order(level) BuildOrder(level or API.Level()) return order end
+function API.DName(d) return DName(d) end
+function API.Fit(d, level) return Fit(d, level or API.Level()) end
+function API.FitText(d, cls, rec, tt) return FitText(d, cls, rec, tt) end
+function API.Sel()
+  if not sel then sel = BestDungeon() end
+  return SelD()
+end
+function API.SetSel(key)
+  sel = key
+  offset = 0
+  local db_ = db()
+  if db_ then db_.dungeonSel = key end
+end
+function API.EntGuided(d) return EntGuided(d) end
+function API.GuideEntrance(d) return GuideEntrance(d) end
+function API.QuestTip(owner, it) return QuestTip(owner, it) end
+function API.DungeonTip(owner, d) return DungeonTip(owner, d) end
+function API.Pending() return judgePending end
+-- 탭: "mine" | "other" | "boss" (예전 창 탭 단추와 같음)
+function API.SetTab(key)
+  local db_ = db()
+  if key == "other" then view.other = true
+  else
+    view.other = false
+    if db_ then db_.dungeonFilter = key == "boss" and "boss" or "all" end
+  end
+end
+-- 페이지가 닫힐 때 처음으로 (예전 창 OnHide와 같음)
+function API.Reset() expanded = {} view.other = false view.wait = false end
+-- 한 던전 화면 자료 (RenderRight와 같은 계산). 돌려주는 표:
+--   d, cls, rec, fitText, info(입장·권장·입구 글), total, dn, got, nw, ready(true/false/nil), readyText,
+--   cmp(추천이 있는 칸 수), tabs = { { key, label, n } ×3 }, active, list(구역 제목이 낀 화면 목록), empty(빈 목록 글)
+function API.Snapshot(d)
+  d = d or API.Sel()
+  if not d then return nil end
+  judgePending = 0
+  local level = API.Level()
+  local o = { d = d, level = level }
+  local cls, rec, _, tt = Fit(d, level)
+  o.cls, o.rec, o.fitText = cls, rec, FitText(d, cls, rec, tt)
+  local info = {}
+  if d.lv and d.lv[1] > 0 then info[#info + 1] = "입장 " .. d.lv[1] end
+  if rec then info[#info + 1] = "권장 " .. rec end
+  if d.ent and KQG.MapName then info[#info + 1] = "입구 " .. KQG.MapName(d.ent[1]) end
+  if d.status == "beta" then info[#info + 1] = "베타 데이터" end
+  o.info = table.concat(info, " · ")
+  local filter = CurFilter()
+  local all, dn, total = BuildRows(d)
+  local otherFac = MyFaction() == "h" and "a" or "h"
+  local orows, _, ototal = BuildRows(d, "all", otherFac)
+  local rows = view.other and orows or all
+  local got, nw, nb = 0, 0, 0
+  for _, it in ipairs(all) do
+    if not it.child and (it.state == "accepted" or it.state == "complete") then got = got + 1 end
+    if not it.child and it.acc == "W" then nw = nw + 1 end
+    if not it.child and RowBosses(d, it) then nb = nb + 1 end
+  end
+  o.total, o.dn, o.got, o.nw = total, dn, got, nw
+  if total > 0 and dn < total then
+    o.ready, o.readyText = ReadyText(Readiness(d, all, level))
+  else
+    o.readyText = total > 0 and "모든 던전 퀘스트를 끝냈습니다." or "받을 퀘스트 없음"
+  end
+  local cd, _, _, cev, cevn = SlotCompare(d, all)
+  o.cmpData, o.cmpEV, o.cmpEVN = cd, cev, cevn
+  o.cmp = #cd
+  o.active = view.other and "other" or filter == "boss" and "boss" or "mine"
+  o.tabs = { { "mine", FAC_NAME[MyFaction()], total }, { "other", FAC_NAME[otherFac], ototal }, { "boss", "보스별", nb } }
+  if view.other then filter = "all" end
+  local shownRows = rows
+  if filter == "all" and not view.other then
+    local fr = FollowRows(d, rows)
+    if #fr > 0 then
+      shownRows = {}
+      for _, it in ipairs(rows) do shownRows[#shownRows + 1] = it end
+      for _, it in ipairs(fr) do shownRows[#shownRows + 1] = it end
+    end
+  end
+  o.list = DisplayList(d, shownRows, filter, view.wait)
+  o.empty = #rows == 0 and (view.other and "상대 진영이 받을 던전 퀘스트가 없습니다."
+    or total > 0 and "이 필터에 맞는 퀘스트가 없습니다." or "이 던전에서 내가 받을 퀘스트가 없습니다.") or nil
+  return o
+end
+-- 퀘스트 줄 글: 제목, 둘째 줄(추천 보상·놓치기 쉬움 앞머리 + 받는 곳·레벨 + 연계·선행), 상태 알약 { 글, 색(INK) } 또는 nil
+function API.RowText(it, d, level)
+  d = d or SelD()
+  level = level or API.Level()
+  local done = it.state == "done"
+  local title = (it.child and ("ㄴ " .. it.num:gsub("^%d+_", "") .. "단계  ") or "") .. QTitle(it.id)
+  local parts = {}
+  local rb = not done and not it.view and BestReward(it.id)
+  if rb then parts[#parts + 1] = "추천 보상 " .. rb.slot end
+  if d and Missable(it, d) then parts[#parts + 1] = "놓치기 쉬움" end
+  if not done then parts[#parts + 1] = SubText(it) end
+  local third = not it.child and ThirdText(it)
+  if third then parts[#parts + 1] = third end
+  return title, table.concat(parts, " · "), RowPill(it, level), { reward = rb and true or false, miss = d and Missable(it, d) and true or false }
+end
+-- 줄 누르기 (예전 창과 같은 규칙). 돌려주는 값: true면 화면을 다시 그려야 함
+function API.Click(it)
+  if not it then return false end
+  if it.wait then view.wait = not view.wait return true end
+  if it.section then return false end
+  if it.view and not it.header then return false end
+  local d = SelD()
+  if it.header then
+    local k = (d and d.key or "") .. ":" .. it.id
+    expanded[k] = not expanded[k]
+    return true
+  elseif it.state == "accepted" or it.state == "complete" then
+    if not SetForcedTurnIn(it.id) then Print("이 퀘스트는 제출 위치 정보가 없습니다.") end
+  elseif it.state ~= "done" and it.acc ~= "W" then
+    if not SetForcedTo(it.id) then Print("이 퀘스트는 길 안내할 위치 정보가 없습니다.") end
+  end
+  return false
+end
+-- 칸별 장비 비교 툴팁 (snap = Snapshot 결과)
+function API.CompareTip(owner, snap) return CompareTip(owner, snap) end

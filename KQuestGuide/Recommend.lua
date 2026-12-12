@@ -845,6 +845,16 @@ KQG.RecommendEntries = function()
   return out
 end
 
+-- (0.80.0) 통합 창 모험 › 추천 카드 페이지(KitPages.lua)가 쓰는 읽기 함수들. 창과 같은 판정을 그대로 씀
+KQG.RecAPI = {
+  BuildList = BuildList, CountTab = CountTab, EntryState = EntryState, EntryLevels = EntryLevels, EntryTitle = EntryTitle,
+  RewardShort = RewardShort, TagText = TagText, StepLines = StepLines, MyRewards = MyRewards, ItemName = ItemName,
+  HasItem = HasItem, ZoneText = ZoneText, StepPick = StepPick, GuideTo = GuideTo, CatName = CAT_NAME,
+  Cats = function() return D and D.cats or {} end, Quests = function() return D and D.quests or {} end,
+  Items = function() return D and D.items or {} end, DB = db, StateText = STATE_TEXT, QStateText = QSTATE_TEXT,
+  Ready = function() return D ~= nil and D.list ~= nil end,
+}
+
 -- 퀘스트 로그·완료·가방이 바뀌면 열려 있는 창을 0.5초 뒤 한 번 다시 그림
 local ev = CreateFrame("Frame")
 local dueAt = nil

@@ -683,6 +683,9 @@ local INK = S.INK
 local GW, GPAD = 340, 14
 local GIW = GW - GPAD * 2      -- 안쪽 너비 312
 local NL = 6                   -- 다른 추천 줄 수
+local NL_MAX = 14              -- (0.78.0) 메인 창 넓은 배치에서 오른쪽 목록 줄 수
+local nl = NL                  -- 지금 보이는 줄 수 (따로 뜬 창 6, 넓은 배치 14)
+local wide = false             -- (0.78.0) 메인 창 안 넓은 배치
 local LOGN = 7                 -- 교체 기록 줄 수
 local rows, logRows = {}, {}
 local selKey                   -- 카드에 보여 줄 추천 (아이템 번호..":"..퀘스트 번호)
@@ -812,7 +815,7 @@ local function Ignore(e)
 end
 
 local function DockGear()
-  if not gframe then return end
+  if not gframe or gframe.acDocked then return end -- (0.76.0) 메인 창 안에 붙어 있으면 길잡이 옆으로 옮기지 않음
   local main = _G["KQGFrame"]
   gframe:ClearAllPoints()
   if main then
@@ -1051,16 +1054,16 @@ local function RefreshGear()
     -- 다른 추천 (카드에 보인 것 빼고)
     local rest = {}
     for _, r in ipairs(results) do if r ~= e then rest[#rest + 1] = r end end
-    if offset > #rest - NL then offset = #rest - NL end
+    if offset > #rest - nl then offset = #rest - nl end
     if offset < 0 then offset = 0 end
     if #rest > 0 then
-      f.restCap:SetText("다른 추천" .. (#rest > NL and Col(INK.off, "  (휠로 넘기기 " .. (offset + 1) .. "~" .. math.min(#rest, offset + NL) .. " / " .. #rest .. ")") or ""))
+      f.restCap:SetText("다른 추천" .. (#rest > nl and Col(INK.off, "  (휠로 넘기기 " .. (offset + 1) .. "~" .. math.min(#rest, offset + nl) .. " / " .. #rest .. ")") or ""))
       f.restCap:Show()
     else
       f.restCap:Hide()
     end
-    for i = 1, NL do
-      local row, r = rows[i], rest[offset + i]
+    for i = 1, NL_MAX do
+      local row, r = rows[i], i <= nl and rest[offset + i] or nil
       if r then
         row.e = r
         row.icon:SetTexture(IconOf(r.id))
@@ -1083,7 +1086,7 @@ local function RefreshGear()
     f.card:Hide()
     f.empty:Hide()
     f.restCap:Hide()
-    for i = 1, NL do rows[i]:Hide() end
+    for i = 1, NL_MAX do rows[i]:Hide() end
     f.count:SetText("최근 60개까지")
     local mxo = #log - LOGN
     if mxo < 0 then mxo = 0 end
@@ -1272,9 +1275,11 @@ local function BuildGear()
   f.bg:SetPoint("TOPLEFT", f, "TOPLEFT", 1, -1)
   f.bg:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -1, 1)
   S.Solid(f.bg, S.BG, 0.95)
+  f.edges = {} -- (0.76.0) 메인 창 안에서 숨길 테두리
   for _, def in ipairs({ { "TOPLEFT", "TOPRIGHT", "h" }, { "BOTTOMLEFT", "BOTTOMRIGHT", "h" },
     { "TOPLEFT", "BOTTOMLEFT", "w" }, { "TOPRIGHT", "BOTTOMRIGHT", "w" } }) do
     local t = f:CreateTexture(nil, "BORDER")
+    f.edges[#f.edges + 1] = t
     t:SetPoint(def[1], f, def[1], 0, 0)
     t:SetPoint(def[2], f, def[2], 0, 0)
     if def[3] == "h" then t:SetHeight(1) else t:SetWidth(1) end
@@ -1305,6 +1310,7 @@ local function BuildGear()
   gl.kqgPair:ClearAllPoints()
   gl.kqgPair:SetPoint("TOPLEFT", f, "TOP", 0, -38)
   gl.kqgPair:SetPoint("TOPRIGHT", f, "TOPRIGHT", -GPAD, -38)
+  f.gline = { gl, gl.kqgPair }
 
   -- 역할 고르기 (알약) + 추천 개수
   local rb = WashBtn(f, 230, 20, 11)
@@ -1391,7 +1397,7 @@ local function BuildGear()
   -- 다른 추천
   f.restCap = NewFS(f, 10, false, INK.off, GIW)
   f.restCap:SetPoint("TOPLEFT", f, "TOPLEFT", GPAD, -296)
-  for i = 1, NL do
+  for i = 1, NL_MAX do
     local row = CreateFrame("Button", nil, f)
     row:SetWidth(GIW)
     row:SetHeight(24)
@@ -1491,8 +1497,144 @@ local function BuildGear()
   gframe = f
 end
 
-K.GearUI = { Refresh = function() RefreshGear() end, Selected = function() return Selected() end,
+-- (0.78.0) 메인 창 › 아이템 › 업그레이드 [퀘스트 보상] 안에서 넓은 배치 (AGENTS.md 0절: 큰 화면에 작은 창을 띄우지 않기)
+--   왼쪽 = 역할·탭·추천 카드(지금 그대로), 오른쪽 = 다른 추천 목록(14줄). 교체 기록 줄은 페이지 폭 전체.
+--   떼면(따로 뜬 창) 원래 340폭 세로 배치로 되돌림
+local function PlaceGear(f)
+  f.restCap:ClearAllPoints()
+  f.count:ClearAllPoints()
+  if wide then
+    f.restCap:SetPoint("TOPLEFT", f, "TOPLEFT", GW, -54)
+    f.restCap:SetPoint("TOPRIGHT", f, "TOPRIGHT", -GPAD, -54)
+    f.count:SetPoint("TOPLEFT", f.role, "TOPRIGHT", 10, -4)
+  else
+    f.restCap:SetPoint("TOPLEFT", f, "TOPLEFT", GPAD, -296)
+    f.restCap:SetWidth(GIW)
+    f.count:SetPoint("TOPRIGHT", f, "TOPRIGHT", -GPAD, -54)
+  end
+  for i, row in ipairs(rows) do
+    row:ClearAllPoints()
+    row.name:ClearAllPoints()
+    row.name:SetPoint("LEFT", row, "LEFT", 30, 0)
+    if wide then
+      local y = -72 - (i - 1) * 26
+      row:SetPoint("TOPLEFT", f, "TOPLEFT", GW, y)
+      row:SetPoint("TOPRIGHT", f, "TOPRIGHT", -GPAD, y)
+      row.name:SetPoint("RIGHT", row.right, "LEFT", -8, 0)
+    else
+      row:SetPoint("TOPLEFT", f, "TOPLEFT", GPAD, -312 - (i - 1) * 26)
+      row:SetWidth(GIW)
+      row.name:SetWidth(130)
+    end
+  end
+  for i, lr in ipairs(logRows) do
+    local y = -108 - (i - 1) * 52
+    lr:ClearAllPoints()
+    lr:SetPoint("TOPLEFT", f, "TOPLEFT", GPAD, y)
+    if wide then lr:SetPoint("TOPRIGHT", f, "TOPRIGHT", -GPAD, y) else lr:SetWidth(GIW) end
+  end
+end
+
+function K.GearSetWide(on)
+  on = on and true or false
+  wide = on
+  nl = on and NL_MAX or NL
+  offset = 0
+  if gframe then
+    PlaceGear(gframe)
+    gearDirty = true
+    if gframe:IsShown() then RefreshGear() end
+  end
+  return on
+end
+
+K.GearUI = { Refresh = function() RefreshGear() end, Wide = function() return wide, nl end, Selected = function() return Selected() end,
   SetTab = function(t) tab = t offset = 0 end, Ignore = function(e) Ignore(e) end }   -- 시험용
+
+-- (0.82.0) 메인 창 아이템 › 업그레이드 [퀘스트 보상] 카드 페이지(KitPages.lua)가 쓰는 읽기·조작 함수.
+--   계산·판정·안내·관심 없음은 예전 창과 같은 함수를 그대로 씁니다(새 저장 칸 없음).
+K.GearAPI = {
+  -- 바뀐 것이 있으면 다시 계산(전투 중·1.5초 안에는 안 함). 계산했으면 true
+  Ensure = function(force)
+    if not db() then return false end
+    if InCombatLockdown and InCombatLockdown() then return false end
+    if not (gearDirty or force or not stat.total) then return false end
+    if not force and stat.total and GetTime() - lastEval < 1.5 then return false end
+    local ok, err = pcall(Evaluate)
+    if not ok then gearDirty = false Print("장비 추천 계산 오류: " .. tostring(err)) return false end
+    return true
+  end,
+  Dirty = function() gearDirty = true end,
+  Results = function() return results, pendingCount, stat end,
+  Selected = function() return Selected() end,
+  KeyOf = KeyOf,
+  Select = function(e) selKey = e and KeyOf(e) or nil end,
+  Ignore = function(e) Ignore(e) end,
+  IgnoreCount = function() return IgnoreCount() end,
+  Unignore = function() db().gearIgnore = {} gearDirty = true Print("관심 없음 표시를 모두 되돌렸습니다.") end,
+  IsActive = function(e)
+    local fo = K.GetForced and K.GetForced()
+    return (e and fo and fo.key == ("gear" .. e.qid)) and true or false
+  end,
+  ToggleGuide = function(e)
+    local fo = K.GetForced and K.GetForced()
+    if fo and fo.key == ("gear" .. e.qid) then K.SetForced(nil) Print("안내 취소") else Target(e) end
+  end,
+  ForcedKey = function() local fo = K.GetForced and K.GetForced() return fo and fo.key or false end,
+  RoleLine = function() return RoleLine() end,
+  -- 기준 고르기 항목: { 열쇠, 이름 } (LA = 전리품 도우미 주 특성, LAS = 부 특성, false = 자동, 그 밖 = 자체 역할)
+  RoleOptions = function()
+    local o = { { "LA", "전리품 도우미 기준" }, { "LAS", "전리품 도우미 부 특성" }, { false, "자동 (특성 기준)" } }
+    for _, r in ipairs(ROLE_ORDER) do o[#o + 1] = { r, ROLE_NAME[r] or r } end
+    return o
+  end,
+  RoleKey = function()
+    local d = db()
+    if d.gearLA ~= false then return d.gearLASpec == "S" and "LAS" or "LA" end
+    return d.gearRole or false
+  end,
+  SetRole = function(key)
+    local d = db()
+    if key == "LA" or key == "LAS" then
+      d.gearLA = nil
+      d.gearLASpec = (key == "LAS") and "S" or nil
+      local api, spec = LAApi()
+      if not api then Print("전리품 도우미가 없거나 주 특성을 고르지 않았습니다. /전리품 창에서 주 특성을 고르세요.")
+      elseif key == "LAS" and not spec.secondary then Print("부 특성을 고르지 않아 주 특성 기준으로 계산합니다. /전리품 창에서 부 특성을 고르세요.") end
+    else
+      d.gearRole = key or nil
+      d.gearLA = false
+    end
+    gearDirty = true
+  end,
+  -- 추천 하나를 보여 줄 글·값으로 (예전 카드와 같은 내용)
+  Info = function(e)
+    local w = RoleWeights((CurrentRole()))
+    local now = EquippedLink(e.loc, w)
+    local q = Q[e.qid] or {}
+    local t = e.target or {}
+    local slot = SlotLabel(e.loc)
+    if e.la and e.la.swapLabel then slot = e.la.swapLabel end
+    local diffs = {}
+    for _, d in ipairs(DiffList(e.cb, e.eb, w, 6)) do diffs[#diffs + 1] = { d.text, d.d > 0 } end
+    local g = GradeOf(e)
+    return {
+      name = Plain(ItemLinkOf(e.id)), icon = IconOf(e.id), bis = BisInfo(e.id) and true or false,
+      slot = slot, slotShort = SlotLabel(e.loc), now = now and Plain(now) or nil,
+      soon = (e.req and e.req > (UnitLevel("player") or 1)) and e.req or nil,
+      why = e.la and e.la.reasons, grade = g, gradeInk = GRADE_INK[g] or INK.off,
+      diffs = diffs, quest = q[F.NAME] or ("퀘스트 " .. tostring(e.qid)), turnin = e.kind == "turnin",
+      lvl = q[F.LVL], pre = #(e.chain or {}) - 1, dungeon = K.DungeonOfQuest and K.DungeonOfQuest(e.qid) or nil,
+      place = t[6], map = K.MapName(e.map), x = t[4], y = t[5], dist = K.Measure(e.map, t[4], t[5]),
+    }
+  end,
+  Log = function() return db().gearLog or {} end,
+  SlotName = function(slot) return SLOT_NAME[slot] or tostring(slot) end,
+  Plain = Plain,
+  ItemTip = function(owner, id, loc) ShowItemTip(owner, id, loc) end,
+  HideTip = function() HideItemTip() end,
+  ModifiedClick = function(id) return ModifiedClick(id) end,
+}
 
 function K.ToggleGear()
   if not gframe then return end

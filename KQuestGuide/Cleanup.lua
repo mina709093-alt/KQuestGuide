@@ -793,6 +793,31 @@ KQG.CleanupOpen = function()
   if not ok then Print("퀘스트 정리 오류: " .. tostring(err)) end
 end
 
+-- (0.80.0) 통합 창 모험 › 정리 카드 페이지(KitPages.lua)용 함수. 판정·포기 절차는 위 확인 창과 같습니다.
+local CAPI = {}
+KQG.CleanupAPI = CAPI
+CAPI.CAT_NAME = CAT_NAME
+-- 정리 대상(list), 남긴 회색 퀘스트(kept), 받은 퀘스트 수. 둘 다 낮은 레벨부터
+function CAPI.Collect()
+  local l, k, total = Collect()
+  local function byLv(a, b) if a.lv ~= b.lv then return a.lv < b.lv end return a.id < b.id end
+  table.sort(l, byLv)
+  table.sort(k, byLv)
+  return l, k, total
+end
+CAPI.InfoLines = InfoLines
+function CAPI.Busy() return busy end
+function CAPI.GrayRange() return KQG.GrayRange and KQG.GrayRange() or 7 end
+CAPI.SRC = { questie = SRC_QUESTIE, kqg = SRC_KQG, log = SRC_LOG }
+-- 고른 퀘스트 포기 (items = Collect 줄). 전투 중·진행 중이면 false
+function CAPI.Abandon(items)
+  if busy then Print("퀘스트 정리가 진행 중입니다.") return false end
+  if InCombatLockdown and InCombatLockdown() then Print("전투 중에는 퀘스트를 정리할 수 없습니다.") return false end
+  if type(items) ~= "table" or #items == 0 then return false end
+  AbandonList(items)
+  return true
+end
+
 -- 퀘스트 목록(L) 창 버튼 -------------------------------------------------------
 -- 게임의 퀘스트 패널(QuestMapFrame) 오른쪽 위, 지도 창 제목 줄에 작은 버튼을 둡니다.
 -- 버튼은 QuestMapFrame의 자식이 아니라 지도 창(QuestMapFrame의 부모)의 자식입니다. DaylightUI 퀘스트 일지가

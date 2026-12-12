@@ -153,6 +153,16 @@ local function Build()
   if not pcall(text.SetFont, text, FONT, 12, "") then text:SetFontObject(GameFontHighlight) end
   text:SetPoint("TOPLEFT"); text:SetWidth(450); text:SetJustifyH("LEFT"); text:SetSpacing(3)
   win.child = child
+  win.text = text
+  -- (0.78.0) 메인 창 안에서 페이지 전체로 펴지면 글 폭도 따라 넓힘(따로 뜬 창은 약 450 그대로)
+  sf:HookScript("OnSizeChanged", function(self, w)
+    w = tonumber(w) or (self.GetWidth and self:GetWidth()) or 0
+    if w < 100 then return end
+    child:SetWidth(w - 4)
+    text:SetWidth(w - 4)
+    child:SetHeight(text:GetStringHeight() + 10)
+  end)
+  win:Hide() -- (0.75.0) 새 프레임은 보이는 상태라, 처음 /kqg 기록 이 만들자마자 닫던 것 고침
 end
 
 local function Render()

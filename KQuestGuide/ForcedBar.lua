@@ -12,7 +12,6 @@ local FB = {}
 K.ForcedBar = FB
 FB.TICK = 0.3
 
-local W, H = 360, 28
 local bar
 
 local function Print(m) if K.Print then K.Print(m) end end
@@ -29,26 +28,10 @@ end
 
 local function Build()
   local f = CreateFrame("Frame", nil, UIParent)
-  f:SetSize(W, H)
   f:SetPoint("TOP", UIParent, "TOP", 0, -60)
   f:SetFrameStrata("MEDIUM")
-  f.bg = f:CreateTexture(nil, "BACKGROUND")
-  f.bg:SetAllPoints(f)
-  S.Solid(f.bg, S.BG, 0.92)
-  S.TopLine(f)
-  f.text = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-  pcall(f.text.SetFont, f.text, S.FONT_R, 12, "")
-  f.text:SetPoint("LEFT", f, "LEFT", 10, -1)
-  f.text:SetPoint("RIGHT", f, "RIGHT", -92, -1)
-  f.text:SetJustifyH("LEFT")
-  if f.text.SetWordWrap then f.text:SetWordWrap(false) end
-  if f.text.SetMaxLines then f.text:SetMaxLines(1) end
-  f.cancel = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
-  f.cancel:SetSize(80, 20)
-  f.cancel:SetPoint("RIGHT", f, "RIGHT", -5, -1)
-  f.cancel:SetText("안내 취소")
-  S.FlatButton(f.cancel)
-  f.cancel:SetScript("OnClick", function() FB.Cancel() end)
+  S.Strip(f, { close = "안내 취소 (평소 동선 안내로 돌아감)", onClose = function() FB.Cancel() end })   -- (0.86.0) 공통 얇은 띠
+  f.cancel = f.btn
   -- 끌어서 옮기기 (저장하지 않음)
   if f.EnableMouse then f:EnableMouse(true) end
   if f.SetMovable then f:SetMovable(true) end
@@ -67,8 +50,8 @@ function FB.Update()
     return
   end
   bar = bar or Build()
-  bar.text:SetText("|cffa8a8a8특별 안내:|r " .. Label(g))
   bar:Show()
+  bar:SetLine(Label(g), nil, { "특별 안내: " .. Label(g), "×를 누르면 안내를 취소하고 평소 동선 안내로 돌아갑니다." })
 end
 
 function FB.Cancel()

@@ -387,58 +387,21 @@ local function PlacePopup(f)
   return "below"
 end
 
+-- (0.85.0) 공통 알림 카드(Skin.lua S.Notice)
 local function BuildPopup()
-  local f = CreateFrame("Frame", "KQGBookAlert", UIParent, "BackdropTemplate")
-  f:SetSize(380, 132)
-  f:SetPoint("TOP", UIParent, "TOP", 0, -240)
-  f:SetClampedToScreen(true)
-  f:SetFrameStrata("DIALOG")
-  if f.SetBackdrop then
-    f:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8x8", edgeFile = "Interface\\Buttons\\WHITE8x8", edgeSize = 1 })
-    f:SetBackdropColor(0.078, 0.078, 0.090, 0.96)
-    f:SetBackdropBorderColor(0, 0, 0, 1)
+  local f = KQG.Skin.Notice("KQGBookAlert", "주변에 책이 있으니 찾아보세요", 380)
+  f.memo = f.sub
+  local function Btn(label, kind, fn)
+    f:AddButton(label, kind, function() local ok, err = pcall(fn) if not ok then Print("책 알림 오류: " .. tostring(err)) end end)
   end
-  local ac = f:CreateTexture(nil, "ARTWORK")
-  ac:SetPoint("TOPLEFT", f, "TOPLEFT", 0, 0)
-  ac:SetPoint("TOPRIGHT", f, "TOPRIGHT", 0, 0)
-  ac:SetHeight(3)
-  if ac.SetColorTexture then
-    ac:SetColorTexture(C_ACCENT[1], C_ACCENT[2], C_ACCENT[3], 1)
-  else
-    ac:SetTexture("Interface\\Buttons\\WHITE8X8")
-    ac:SetVertexColor(C_ACCENT[1], C_ACCENT[2], C_ACCENT[3], 1)
-  end
-  if KQG.Skin then KQG.Skin.TopLine(f, ac, 2, 0) end
-  f.title = f:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-  f.title:SetPoint("TOP", 0, -12)
-  f.title:SetTextColor(C_ACCENT[1], C_ACCENT[2], C_ACCENT[3])
-  f.title:SetText("주변에 책이 있으니 찾아보세요")
-  if KQG.Skin then KQG.Skin.Title(f.title, 14) end
-  f.text = f:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-  f.text:SetPoint("TOP", 0, -34)
-  f.text:SetWidth(350)
-  f.text:SetTextColor(C_TEXT[1], C_TEXT[2], C_TEXT[3])
-  f.memo = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-  f.memo:SetPoint("TOP", f.text, "BOTTOM", 0, -4)
-  f.memo:SetWidth(350)
-  f.memo:SetTextColor(C_MUTED[1], C_MUTED[2], C_MUTED[3])
-  local function Btn(label, x, fn)
-    local b = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
-    b:SetSize(108, 22)
-    b:SetPoint("BOTTOM", f, "BOTTOM", x, 10)
-    b:SetText(label)
-    if KQG.Skin then KQG.Skin.FlatButton(b) end
-    b:SetScript("OnClick", function() local ok, err = pcall(fn) if not ok then Print("책 알림 오류: " .. tostring(err)) end f:Hide() end)
-    return b
-  end
-  Btn("수집 완료", -116, function()
+  Btn("수집 완료", "primary", function()
     local c = Char()
     if c and f.spot then
       c.done[BookKey(f.spot)] = true
       Print("「" .. BookTitle(f.spot) .. "」 수집 완료로 표시했습니다. (되돌리기: /kqg 책 목록 → /kqg 책 취소 번호)")
     end
   end)
-  Btn("이 지점 무시", 0, function()
+  Btn("이 지점 무시", "secondary", function()
     local c = Char()
     local sk = f.spot and SpotKey(f.spot)
     if c and sk then
@@ -446,9 +409,8 @@ local function BuildPopup()
       Print("이 지점(" .. WhereText(f.spot) .. ")은 더 알리지 않습니다.")
     end
   end)
-  Btn("닫기", 116, function() end)
+  Btn("닫기", "secondary", function() end)
   tinsert(UISpecialFrames, "KQGBookAlert")
-  f:Hide()
   return f
 end
 
@@ -465,8 +427,7 @@ local function ShowPopup(s, dist, more, test)
   popup = popup or BuildPopup()
   popup.spot, popup.more, popup.test = s, more, test and true or false
   local line = PopupLine(s, dist, more)
-  popup.text:SetText(line)
-  popup.memo:SetText(MemoText(s))
+  popup:SetBody(line, MemoText(s))
   popup.place = PlacePopup(popup)
   popup:Show()
   if PlaySound then pcall(PlaySound, SOUNDKIT and SOUNDKIT.RAID_WARNING or 8959) end
@@ -487,7 +448,7 @@ local function UpdatePopup(m, mname, c, radius)
     popup:Hide()
     return
   end
-  popup.text:SetText(PopupLine(s, d, popup.more))
+  popup:SetBody(PopupLine(s, d, popup.more), MemoText(s))
 end
 
 -- 확인 (1초마다) ---------------------------------------------------------------------
@@ -592,7 +553,7 @@ end
 local exportFrame
 local function ShowExport(text)
   if not exportFrame then
-    local f = CreateFrame("Frame", "KQGBookExport", UIParent, "BackdropTemplate")
+    local f = CreateFrame("Frame", "KQGBookExport", UIParent)
     f:SetSize(560, 360)
     f:SetPoint("CENTER")
     f:SetFrameStrata("DIALOG")
@@ -601,39 +562,34 @@ local function ShowExport(text)
     f:RegisterForDrag("LeftButton")
     f:SetScript("OnDragStart", function(s) s:StartMoving() end)
     f:SetScript("OnDragStop", function(s) s:StopMovingOrSizing() end)
-    if f.SetBackdrop then
-      f:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8x8", edgeFile = "Interface\\Buttons\\WHITE8x8", edgeSize = 1 })
-      f:SetBackdropColor(0.078, 0.078, 0.090, 0.97)
-      f:SetBackdropBorderColor(0, 0, 0, 1)
-    end
-    local t = f:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-    t:SetPoint("TOPLEFT", 14, -12)
-    t:SetTextColor(C_ACCENT[1], C_ACCENT[2], C_ACCENT[3])
-    t:SetText("책 위치 내보내기 (BookData.lua 형식)")
-    if KQG.Skin then KQG.Skin.Title(t, 14) KQG.Skin.TopLine(f, nil, 2, 1) end
-    local hint = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    hint:SetPoint("TOPLEFT", 14, -32)
-    hint:SetTextColor(C_MUTED[1], C_MUTED[2], C_MUTED[3])
-    hint:SetText("Ctrl+A 로 전체 선택, Ctrl+C 로 복사합니다.")
+    -- (0.87.1) 버그 리포트와 같은 공통 머리 띠 + 글 카드 하나
+    local S = KQG.Skin
+    f.head = S.MiniHead(f, "책 위치 내보내기", 15)
+    f.panel = S.Panel(f)
+    f.panel:Place(14, -48, 532, 258)
+    local hint = S.Text(f, false, S.TYPE.caption, S.T.text2)
+    hint:SetPoint("TOPLEFT", f, "TOPLEFT", 26, -58)
+    hint:SetText("BookData.lua 형식입니다. Ctrl+A 로 전체 선택, Ctrl+C 로 복사합니다.")
+    local x = S.IconButton(f, "×", function() f:Hide() end)
+    x:SetPoint("TOPRIGHT", f, "TOPRIGHT", -8, -8)
     local sf = CreateFrame("ScrollFrame", nil, f, "UIPanelScrollFrameTemplate")
-    sf:SetPoint("TOPLEFT", 14, -52)
-    sf:SetPoint("BOTTOMRIGHT", -34, 44)
+    sf:SetPoint("TOPLEFT", 26, -80)
+    sf:SetPoint("BOTTOMRIGHT", -44, 62)
     local eb = CreateFrame("EditBox", nil, sf)
     eb:SetMultiLine(true)
     eb:SetAutoFocus(false)
-    eb:SetWidth(500)
+    eb:SetWidth(480)
     eb:SetFontObject(ChatFontNormal or GameFontHighlightSmall)
+    eb:SetTextColor(S.T.text[1], S.T.text[2], S.T.text[3])
     eb:SetScript("OnEscapePressed", function(s) s:ClearFocus() f:Hide() end)
     eb:SetScript("OnTextChanged", function(s, user)
       if user and f.text and s:GetText() ~= f.text then s:SetText(f.text) end
     end)
     sf:SetScrollChild(eb)
     f.eb = eb
-    local close = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
-    close:SetSize(80, 22)
+    local close = S.NewButton(f, "닫기", "secondary", 80, 28)
     close:SetPoint("BOTTOMRIGHT", -14, 12)
-    close:SetText("닫기")
-    if KQG.Skin then KQG.Skin.FlatButton(close) end
+    f.close = close
     close:SetScript("OnClick", function() f:Hide() end)
     tinsert(UISpecialFrames, "KQGBookExport")
     exportFrame = f

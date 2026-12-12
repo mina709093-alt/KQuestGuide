@@ -8,13 +8,6 @@ local PREFIX = "KQGP"
 local FONT_R = "Interface\\AddOns\\KQuestGuide\\fonts\\MaruBuri-Regular.ttf"
 local FONT_B = "Interface\\AddOns\\KQuestGuide\\fonts\\MaruBuri-Bold.ttf"
 local C_TEXT = { 0.949, 0.933, 0.902 }
-local C_MUTED = { 0.55, 0.51, 0.45 }
--- 상수 스타일 색 (상수팩 공통 색)
-local C_ACCENT = { 0.72, 0.70, 0.66 }
-local C_SEL = { 0.26, 0.25, 0.24 }
-local BG_ALPHA = 0.92
-local C_GREEN = { 0.24, 0.50, 0.30 }
-local C_RED = { 0.93, 0.36, 0.30 }
 local ROWS = 5
 local STALE = 120
 
@@ -1085,34 +1078,16 @@ local function Refresh()
   end
   if not on then KQG.DB().partyQuest = false end
   local allPm = AllReady()
-  do
-    local qon = KQG.DB().partyQuest and true or false
-    frame.qbtn.label:SetText(qon and "파티 퀘스트 중지" or "파티 퀘스트 시작")
-    local qb = qon and { 0.26, 0.25, 0.24 } or (allPm and { 0.24, 0.50, 0.30 } or { 0.13, 0.13, 0.145 })
-    frame.qbtn.base = qb
-    frame.qbtn.hover = qon and { 0.34, 0.33, 0.31 } or (allPm and { 0.30, 0.60, 0.36 } or { 0.18, 0.18, 0.20 })
-    Solid(frame.qbtn.bg, qb[1], qb[2], qb[3], 1)
-    frame.qbtn.label:SetTextColor(allPm and 1 or 0.55, allPm and 1 or 0.58, allPm and 1 or 0.62)
-  end
+  frame.qbtn.label:SetText(KQG.DB().partyQuest and "파티 퀘스트 중지" or "파티 퀘스트 시작")
   frame.btn.label:SetText(on and "파티 모드 끄기" or "파티 모드 시작")
-  local base = on and { 0.26, 0.25, 0.24 } or (allOk and C_SEL or { 0.13, 0.13, 0.145 })
-  frame.btn.base = base
-  frame.btn.hover = on and { 0.34, 0.33, 0.31 } or (allOk and { 0.34, 0.33, 0.31 } or { 0.18, 0.18, 0.20 })
-  Solid(frame.btn.bg, base[1], base[2], base[3], 1)
   frame.btn.enabled = allOk or on
+  frame.st = { qon = KQG.DB().partyQuest and true or false, allPm = allPm, on = on, allOk = allOk }
   local same, why = AllSameMap()
   frame.sameOk = same
   frame.last:SetText(PM.StatusLine() .. (on and not AllPM() and "|cfff2b851모든 파티원이 파티 모드를 켜면 퀘스트 공유가 시작되고, 끝나면 파티 퀘스트를 시작할 수 있습니다.|r\n" or "") .. (syncState == "sharing" and "|cfff2b851퀘스트 공유 진행 중 (" .. syncCount .. "개 남음)|r\n" or (syncState == "ready" and "|cff8cd98c파티 모드 정상 실행|r\n" or "")) .. "최근 공유: " .. lastShare .. (same and "" or ("\n|cfff2b851공유 대기: " .. tostring(why) .. "|r")))
   if frame.tShare and frame.tShare.refresh then frame.tShare.refresh() end
   pcall(PM.LeadButtons)
   local shown = math.min(#ms, ROWS)
-  frame.listBottom = 286 + shown * 38 + (#ms > ROWS and 16 or 0)   -- (0.53.0 7단계) 줄마다 아래 한 줄
-  -- (0.34.3) 상태 글과 설명 글이 파티원 목록과 겹치지 않게 창 높이를 늘립니다(목록 아래 끝 374)
-  pcall(function()
-    local need = (frame.listBottom or 374) + 10 + frame.last:GetStringHeight() + 8 + frame.note:GetStringHeight() + 12
-    frame:SetHeight(math.max(434, math.floor(need + 0.5)))
-  end)
-  frame.btn.label:SetTextColor(1, 1, 1)
   for i = 1, ROWS do
     local row = frame.rows[i]
     local m = ms[i]
@@ -1144,8 +1119,13 @@ local function Refresh()
   end
   -- 6명 이상(공격대)은 5줄까지만 보이고 나머지는 수로
   frame.more:SetText(#ms > ROWS and ("외 " .. (#ms - ROWS) .. "명") or "")
-  frame.more:ClearAllPoints()
-  frame.more:SetPoint("TOPLEFT", frame, "TOPLEFT", 18, -(286 + shown * 38))
+  if frame.wide then
+    frame.more:ClearAllPoints()
+    frame.more:SetPoint("TOPLEFT", frame.rows[1], "TOPLEFT", 4, -(shown * PM.W_ROW_STEP))
+  else
+    PM.Narrow(shown, #ms > ROWS)
+  end
+  pcall(PM.Style)
 end
 
 -- 퀘스트 자동 공유 ---------------------------------------------------------------
@@ -1535,20 +1515,24 @@ end
 local bannerF
 Banner = function(l1, l2, secs)
   if not bannerF then
+    local S = KQG.Skin
     local b = CreateFrame("Frame", "KQGPartyBanner", UIParent)
     b:SetFrameStrata("FULLSCREEN_DIALOG")
-    b:SetWidth(700)
-    b:SetHeight(110)
     b:SetPoint("CENTER", UIParent, "CENTER", 0, 120)
+    b:SetHeight(84)
     b.bg = b:CreateTexture(nil, "BACKGROUND")
     b.bg:SetAllPoints()
-    Solid(b.bg, 0.055, 0.055, 0.063, 0.80)
-    b.t1 = b:CreateFontString(nil, "OVERLAY", "GameFontHighlightLarge")
-    b.t1:SetPoint("TOP", b, "TOP", 0, -16)
-    SetF(b.t1, 32, true)
-    b.t2 = b:CreateFontString(nil, "OVERLAY", "GameFontHighlightLarge")
-    b.t2:SetPoint("TOP", b.t1, "BOTTOM", 0, -10)
-    SetF(b.t2, 24, true)
+    S.Solid(b.bg, S.T.bg0, 0.92)
+    b.edge = S.Edge(b, S.T.lineStrong, 1)
+    b.bar = b:CreateTexture(nil, "ARTWORK")
+    b.bar:SetPoint("TOPLEFT", b, "TOPLEFT", 0, 0)
+    b.bar:SetPoint("BOTTOMLEFT", b, "BOTTOMLEFT", 0, 0)
+    b.bar:SetWidth(4)
+    S.Solid(b.bar, S.T.accent, 1)
+    b.t1 = S.Text(b, true, 26, S.T.text)
+    b.t1:SetPoint("TOP", b, "TOP", 0, -14)
+    b.t2 = S.Text(b, false, S.TYPE.titleM, S.T.accentText)
+    b.t2:SetPoint("TOP", b.t1, "BOTTOM", 0, -8)
     b:SetScript("OnUpdate", function(self, el)
       el = el or arg1 or 0
       self.left = (self.left or 0) - el
@@ -1559,8 +1543,8 @@ Banner = function(l1, l2, secs)
   end
   bannerF.t1:SetText(l1 or "")
   bannerF.t2:SetText(l2 or "")
-  bannerF.t1:SetTextColor(1, 0.82, 0.2)
-  bannerF.t2:SetTextColor(1, 1, 1)
+  -- (0.87.0) 너비는 글에 맞춤
+  bannerF:SetWidth(math.max(300, math.ceil(math.max(bannerF.t1:GetStringWidth() or 0, bannerF.t2:GetStringWidth() or 0)) + 64))
   bannerF.left = secs or 8
   bannerF:SetAlpha(1)
   bannerF:Show()
@@ -1608,67 +1592,33 @@ local function Build()
   f:SetHeight(434)
   f:SetFrameStrata("MEDIUM")
   f:EnableMouse(true)
+  pcall(f.SetClampedToScreen, f, true)   -- 파티원이 많아 길어져도 화면 아래로 나가지 않게
   f:Hide()
-  local bg = f:CreateTexture(nil, "BACKGROUND")
-  bg:SetAllPoints()
-  Solid(bg, 0.078, 0.078, 0.090, 1)
-  local ac = f:CreateTexture(nil, "ARTWORK")
-  ac:SetPoint("TOPLEFT", f, "TOPLEFT", 0, 0)
-  ac:SetPoint("TOPRIGHT", f, "TOPRIGHT", 0, 0)
-  ac:SetHeight(3)
-  Solid(ac, C_GREEN[1], C_GREEN[2], C_GREEN[3], 1)
-  if KQG.Skin then KQG.Skin.TopLine(f, ac, 2, 0) end
-  for _, def in ipairs({ { "TOPLEFT", "TOPRIGHT", "h" }, { "BOTTOMLEFT", "BOTTOMRIGHT", "h" },
-    { "TOPLEFT", "BOTTOMLEFT", "w" }, { "TOPRIGHT", "BOTTOMRIGHT", "w" } }) do
-    local t = f:CreateTexture(nil, "BORDER")
-    t:SetPoint(def[1], f, def[1], 0, 0)
-    t:SetPoint(def[2], f, def[2], 0, 0)
-    if def[3] == "h" then t:SetHeight(1) else t:SetWidth(1) end
-    Solid(t, 0, 0, 0, 1)
+  -- (0.84.0) B안 작은 창(AGENTS.md 0절): 공통 머리 띠 + 카드 셋(시작 조건 · 파티원 · 상태). 자리는 PM.Narrow
+  local S = KQG.Skin
+  local T = S.T
+  f.head = S.MiniHead(f, "파티 진행")
+  f.panels = { cond = S.Panel(f), list = S.Panel(f), stat = S.Panel(f) }
+  -- (0.76.0) 메인 창 안에서 숨길 바탕·테두리·제목·머리 띠·× (MainPages.lua)
+  f.bg, f.title, f.edges, f.gline = f.head.bg, f.head.title, f.head.edge, { f.head.band, f.head.sep }
+  f.close = S.IconButton(f, "×", function() f:Hide() end)
+  f.close:SetPoint("TOPRIGHT", f, "TOPRIGHT", -8, -8)
+
+  local function Txt(size, bold, c, text)
+    local fs = S.Text(f, bold, size, c)
+    if text then fs:SetText(text) end
+    return fs
   end
-  local title = f:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
-  title:SetPoint("TOPLEFT", f, "TOPLEFT", 14, -12)
-  SetF(title, 16, true)
-  title:SetTextColor(C_TEXT[1], C_TEXT[2], C_TEXT[3])
-  title:SetText("파티 진행")
-  local x = CreateFrame("Button", nil, f)
-  x:SetWidth(20)
-  x:SetHeight(20)
-  x:SetPoint("TOPRIGHT", f, "TOPRIGHT", -10, -10)
-  x.l = x:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-  x.l:SetPoint("CENTER", x, "CENTER", 0, 0)
-  SetF(x.l, 15, true)
-  x.l:SetText("X")
-  x.l:SetTextColor(C_MUTED[1], C_MUTED[2], C_MUTED[3])
-  x:SetScript("OnEnter", function() x.l:SetTextColor(1, 1, 1) end)
-  x:SetScript("OnLeave", function() x.l:SetTextColor(C_MUTED[1], C_MUTED[2], C_MUTED[3]) end)
-  x:SetScript("OnClick", function() f:Hide() end)
+  local function Btn(text, kind, h)
+    local b = S.NewButton(f, text, kind, 100, h)
+    b.label, b.bg = b.cText, b.cBg
+    return b
+  end
+  f.hd = Txt(S.TYPE.section, true, T.text, "시작 조건")
+  f.c1 = Txt(12, false, T.text)
+  f.c2 = Txt(12, false, T.text)
 
-  local hd = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-  hd:SetPoint("TOPLEFT", f, "TOPLEFT", 14, -42)
-  SetF(hd, 13, true)
-  hd:SetTextColor(C_RED[1], C_RED[2], C_RED[3])
-  hd:SetText("시작 조건")
-  f.c1 = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-  f.c1:SetPoint("TOPLEFT", f, "TOPLEFT", 14, -64)
-  SetF(f.c1, 12)
-  f.c2 = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-  f.c2:SetPoint("TOPLEFT", f, "TOPLEFT", 14, -84)
-  SetF(f.c2, 12)
-
-  local qbtn = CreateFrame("Button", nil, f)
-  qbtn:SetWidth(312)
-  qbtn:SetHeight(28)
-  qbtn:SetPoint("TOPLEFT", f, "TOPLEFT", 14, -110)
-  qbtn.bg = qbtn:CreateTexture(nil, "BACKGROUND")
-  qbtn.bg:SetAllPoints()
-  qbtn.label = qbtn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-  qbtn.label:SetPoint("CENTER", qbtn, "CENTER", 0, 0)
-  SetF(qbtn.label, 13, true)
-  qbtn.base = { 0.13, 0.13, 0.145 }
-  qbtn.hover = { 0.18, 0.18, 0.20 }
-  qbtn:SetScript("OnEnter", function() Solid(qbtn.bg, qbtn.hover[1], qbtn.hover[2], qbtn.hover[3], 1) end)
-  qbtn:SetScript("OnLeave", function() Solid(qbtn.bg, qbtn.base[1], qbtn.base[2], qbtn.base[3], 1) end)
+  local qbtn = Btn("", "secondary", 30)
   qbtn:SetScript("OnClick", function()
     local db = KQG.DB()
     if not db.partyMode then
@@ -1695,19 +1645,7 @@ local function Build()
   end)
   f.qbtn = qbtn
 
-  local btn = CreateFrame("Button", nil, f)
-  btn:SetWidth(312)
-  btn:SetHeight(28)
-  btn:SetPoint("TOPLEFT", f, "TOPLEFT", 14, -144)
-  btn.bg = btn:CreateTexture(nil, "BACKGROUND")
-  btn.bg:SetAllPoints()
-  btn.label = btn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-  btn.label:SetPoint("CENTER", btn, "CENTER", 0, 0)
-  SetF(btn.label, 13, true)
-  btn.base = { 0.13, 0.13, 0.145 }
-  btn.hover = { 0.18, 0.18, 0.20 }
-  btn:SetScript("OnEnter", function() Solid(btn.bg, btn.hover[1], btn.hover[2], btn.hover[3], 1) end)
-  btn:SetScript("OnLeave", function() Solid(btn.bg, btn.base[1], btn.base[2], btn.base[3], 1) end)
+  local btn = Btn("", "secondary", 30)
   btn:SetScript("OnClick", function()
     local db = KQG.DB()
     if db.partyMode then
@@ -1736,28 +1674,16 @@ local function Build()
   end)
   f.btn = btn
 
-  local function Toggle(label, field, x)
-    local b = CreateFrame("Button", nil, f)
-    b:SetWidth(153)
-    b:SetHeight(24)
-    b:SetPoint("TOPLEFT", f, "TOPLEFT", x, -178)
-    b.bg = b:CreateTexture(nil, "BACKGROUND")
-    b.bg:SetAllPoints()
-    b.label = b:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    b.label:SetPoint("CENTER", b, "CENTER", 0, 0)
-    SetF(b.label, 12)
-    b.label:SetTextColor(1, 1, 1)
+  local function Toggle(label, field)
+    local b = Btn("", "secondary", 26)
     b.refresh = function()
-      local on = KQG.DB()[field] ~= false
-      if field == "partyShare" and frame and frame.sameOk == false then
+      if field == "partyShare" and f.sameOk == false then
         b.label:SetText("자동 공유: 다른 지역")   -- (0.53.0) 예전 글은 버튼보다 길어 넘쳤음
-        b.label:SetTextColor(0.55, 0.57, 0.62)
-        Solid(b.bg, 0.065, 0.065, 0.075, 1)
-        return
+      else
+        b.on = KQG.DB()[field] ~= false
+        b.label:SetText(label .. " " .. (b.on and "켜짐" or "꺼짐"))
       end
-      b.label:SetTextColor(1, 1, 1)
-      b.label:SetText(label .. " " .. (on and "켜짐" or "꺼짐"))
-      if on then Solid(b.bg, 0.26, 0.25, 0.24, 1) else Solid(b.bg, 0.13, 0.13, 0.145, 1) end
+      pcall(PM.Style)
     end
     b:SetScript("OnClick", function()
       if field == "partyShare" and frame and frame.sameOk == false then
@@ -1771,19 +1697,11 @@ local function Build()
     b.refresh()
     return b
   end
-  f.tShare = Toggle("퀘스트 자동 공유", "partyShare", 14)
-  f.tAccept = Toggle("자동 수락", "partyAccept", 173)
+  f.tShare = Toggle("퀘스트 자동 공유", "partyShare")
+  f.tAccept = Toggle("자동 수락", "partyAccept")
   -- (0.53.0 7단계) 파티장 버튼: 다음 퀘스트 지정(지금 단계의 퀘스트), 순서 잠금
-  local function Lead(x, fn)
-    local b = CreateFrame("Button", nil, f)
-    b:SetWidth(153)
-    b:SetHeight(24)
-    b:SetPoint("TOPLEFT", f, "TOPLEFT", x, -208)
-    b.bg = b:CreateTexture(nil, "BACKGROUND")
-    b.bg:SetAllPoints()
-    b.label = b:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    b.label:SetPoint("CENTER", b, "CENTER", 0, 0)
-    SetF(b.label, 12)
+  local function Lead(fn)
+    local b = Btn("", "secondary", 26)
     b:SetScript("OnClick", function()
       local ok, err = pcall(fn)
       if not ok and KQG.ReportBug then KQG.ReportBug("파티장버튼", err, "") end
@@ -1792,76 +1710,36 @@ local function Build()
     end)
     return b
   end
-  f.bNext = Lead(14, PM.ClickNext)
-  f.bLock = Lead(173, PM.ClickLock)
+  f.bNext = Lead(PM.ClickNext)
+  f.bLock = Lead(PM.ClickLock)
 
-  local hd2 = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-  hd2:SetPoint("TOPLEFT", f, "TOPLEFT", 14, -248)
-  SetF(hd2, 13, true)
-  hd2:SetTextColor(C_RED[1], C_RED[2], C_RED[3])
-  hd2:SetText("파티원")
-  local heads = { "이름", "애드온", "Lv", "지역", "파티 모드", "퀘스트" }
-  local hx = { 0, 76, 126, 156, 230, 292 }
-  for i, h in ipairs(heads) do
-    local fs = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    fs:SetPoint("TOPLEFT", f, "TOPLEFT", 14 + hx[i] + 4, -270)
-    SetF(fs, 10)
-    fs:SetTextColor(C_MUTED[1], C_MUTED[2], C_MUTED[3])
-    fs:SetText(h)
-  end
-
+  f.hd2 = Txt(S.TYPE.section, true, T.text, "파티원")
+  f.heads = {}
+  for i, h in ipairs({ "이름", "애드온", "Lv", "지역", "파티 모드", "퀘스트" }) do f.heads[i] = Txt(10, false, T.muted, h) end
   f.rows = {}
-  local xs = { 0, 76, 126, 156, 230, 292 }
-  local ws = { 74, 48, 28, 72, 60, 24 }
   for i = 1, ROWS do
     local row = CreateFrame("Frame", nil, f)
-    row:SetWidth(312)
-    row:SetHeight(22)
-    row:SetPoint("TOPLEFT", f, "TOPLEFT", 14, -286 - (i - 1) * 38)
+    row:SetSize(300, 22)
     row.bg = row:CreateTexture(nil, "BACKGROUND")
-    row.bg:SetPoint("TOPLEFT", row, "TOPLEFT", 0, 0)
-    row.bg:SetPoint("BOTTOMRIGHT", row, "BOTTOMRIGHT", 0, -14)   -- (0.53.0 7단계) 아래 한 줄까지
-    Solid(row.bg, 0.055, 0.055, 0.063, 1)
-    local function Col(k, idx, just)
-      local fs = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-      fs:SetPoint("LEFT", row, "LEFT", xs[idx] + 4, 0)
-      fs:SetWidth(ws[idx])
-      fs:SetJustifyH(just or "LEFT")
-      SetF(fs, 11)
-      fs:SetTextColor(C_TEXT[1], C_TEXT[2], C_TEXT[3])
+    S.Solid(row.bg, T.bg3, 1)
+    for idx, k in ipairs(PM.COLS) do
+      local fs = S.Text(row, false, 11, T.text)
+      fs:SetJustifyH(idx >= 5 and "CENTER" or "LEFT")
       pcall(fs.SetWordWrap, fs, false)
       row[k] = fs
     end
-    Col("name", 1) Col("addon", 2) Col("lv", 3) Col("zone", 4) Col("pm", 5, "CENTER") Col("pq", 6, "CENTER")
     for _, k in ipairs({ "pm", "pq" }) do pcall(row[k].SetFont, row[k], STANDARD_TEXT_FONT or "Fonts\\FRIZQT__.TTF", 15, "") end
-    row.sub = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    row.sub = S.Text(row, false, 10, T.muted)
     row.sub:SetPoint("TOPLEFT", row, "BOTTOMLEFT", 4, 1)
-    row.sub:SetWidth(304)
-    row.sub:SetJustifyH("LEFT")
-    SetF(row.sub, 10)
-    row.sub:SetTextColor(C_MUTED[1], C_MUTED[2], C_MUTED[3])
-    pcall(row.sub.SetWordWrap, row.sub, false)
+    pcall(row.sub.SetMaxLines, row.sub, 2)
     row:Hide()
     f.rows[i] = row
   end
-  f.more = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-  SetF(f.more, 11)
-  f.more:SetTextColor(C_MUTED[1], C_MUTED[2], C_MUTED[3])
-  local note = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-  note:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", 14, 12)
-  note:SetWidth(312)
-  note:SetJustifyH("LEFT")
-  SetF(note, 11)
-  note:SetTextColor(C_MUTED[1], C_MUTED[2], C_MUTED[3])
-  note:SetText("파티 모드 중에는 이 지역 퀘스트를 없는 파티원에게 자동으로 공유하고, 같이 하다 새로 받은 퀘스트도 공유해요. 안내 단계 옆 '필요:'는 그 단계가 필요한 파티원이에요. 친구 퀘스트의 선행이 없으면 선행부터 안내해요.")
-  f.last = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-  f.note = note
-  -- (0.34.3) 아래 설명 글 바로 위에 붙입니다(예전에는 바닥에서 52 위에 고정이라 설명이 길어지면 글씨가 겹쳤음)
-  f.last:SetPoint("BOTTOMLEFT", note, "TOPLEFT", 0, 8)
-  f.last:SetWidth(312)
-  f.last:SetJustifyH("LEFT")
-  SetF(f.last, 11)
-  f.last:SetTextColor(C_TEXT[1], C_TEXT[2], C_TEXT[3])
+  f.more = Txt(11, false, T.muted)
+  f.note = Txt(11, false, T.muted, "파티 모드 중에는 이 지역 퀘스트를 없는 파티원에게 자동으로 공유하고, 같이 하다 새로 받은 퀘스트도 공유해요. 안내 단계 옆 '필요:'는 그 단계가 필요한 파티원이에요. 친구 퀘스트의 선행이 없으면 선행부터 안내해요.")
+  pcall(f.note.SetSpacing, f.note, 2)
+  f.last = Txt(11, false, T.text)
+  pcall(f.last.SetSpacing, f.last, 2)
   f:SetScript("OnShow", function()
     Broadcast()
     Request()
@@ -1879,19 +1757,231 @@ local function Build()
   local main = _G["KQGFrame"]
   if main and main.HookScript then
     main:HookScript("OnHide", function()
-      if frame then frame:Hide() end
+      if frame and not frame.acDocked then frame:Hide() end -- (0.76.0) 메인 창 모험 › 파티에 붙은 창은 그대로
       local gf = _G["KQGGearFrame"]
-      if gf then gf:Hide() end
+      if gf and not gf.acDocked then gf:Hide() end -- (0.76.0) 메인 창 안에 붙은 창은 그대로
     end)
   end
 end
 
+-- ===== (0.77.0) 통합 메인 창 모험 › 파티: 넓은 배치 (B안) =====
+-- 큰 메인 창 가운데에 340폭 창이 작게 떠 있던 것을(사용자 2026-12-11 "덜렁 있는 느낌") 고칩니다.
+-- 같은 창·같은 위젯·같은 Refresh를 쓰고, 붙어 있는 동안만 자리와 색을 바꿉니다(기능은 그대로).
+--   왼쪽 카드(폭 300): 시작 조건 · 파티 퀘스트/파티 모드 단추 · 자동 공유/자동 수락 · 파티장 단추 · 상태 글 · 설명
+--   오른쪽 카드(나머지 폭): 파티원 표(열 폭은 카드 폭에 맞춰 늘어남)
+-- (0.84.0) 떼면(길잡이 옆) PM.Narrow가 작은 창 자리로 다시 놓습니다. 색은 두 배치가 같습니다(PM.Style).
+PM.W_LEFT = 300
+PM.W_ROW_STEP = 42
+PM.COLS = { "name", "addon", "lv", "zone", "pm", "pq" }
+
+function PM.At(r, x, y, w, h)
+  r:ClearAllPoints()
+  r:SetPoint("TOPLEFT", frame, "TOPLEFT", x, y)
+  if w then r:SetWidth(w) end
+  if h then r:SetHeight(h) end
+end
+
+-- 작은 창(340폭) 자리: 카드 셋을 위에서부터. shown = 보이는 파티원 줄 수, more = "외 n명" 줄이 있음
+--   파티원 줄 아래 글이 길면 두 줄까지 내려 쓰고, 창 높이는 내용에 맞춥니다.
+PM.N_X = { 0, 76, 114, 138, 222, 268 }
+PM.N_W = { 74, 36, 22, 82, 44, 28 }
+function PM.Narrow(shown, more)
+  local f, At = frame, PM.At
+  local X, L, W = 14, 24, 292
+  local half = (W - 6) / 2
+  local function H(fs) return math.ceil(tonumber(fs:GetStringHeight()) or 12) end
+  At(f.hd, L, -58)
+  At(f.c1, L, -81)
+  At(f.c2, L, -100)
+  At(f.qbtn, L, -124, W, 30)
+  At(f.btn, L, -160, W, 30)
+  At(f.tShare, L, -196, half, 26)
+  At(f.tAccept, L + half + 6, -196, half, 26)
+  At(f.bNext, L, -228, half, 26)
+  At(f.bLock, L + half + 6, -228, half, 26)
+  f.panels.cond:Place(X, -48, 312, 216)
+  local top = -272
+  At(f.hd2, L, top - 10)
+  for i, h in ipairs(f.heads) do At(h, 24 + PM.N_X[i], top - 32) end
+  local y = top - 48
+  for i, row in ipairs(f.rows) do
+    for c, k in ipairs(PM.COLS) do
+      row[k]:ClearAllPoints()
+      row[k]:SetPoint("LEFT", row, "LEFT", PM.N_X[c] + 4, 0)
+      row[k]:SetWidth(PM.N_W[c])
+    end
+    row.sub:SetWidth(292)
+    pcall(row.sub.SetWordWrap, row.sub, true)
+    At(row, 20, y, 300, 22)
+    local sh = H(row.sub) + 4
+    row.bg:ClearAllPoints()
+    row.bg:SetPoint("TOPLEFT", row, "TOPLEFT", 0, 0)
+    row.bg:SetPoint("BOTTOMRIGHT", row, "BOTTOMRIGHT", 0, -sh)
+    if i <= shown then y = y - 22 - sh - 4 end
+  end
+  At(f.more, L, y - 2)
+  if more then y = y - 18 end
+  f.listBottom = -y + 4   -- 파티원 카드 아래 끝
+  f.panels.list:Place(X, top, 312, f.listBottom + top)
+  local st = -(f.listBottom + 8)
+  At(f.last, L, st - 10, W)
+  local ny = st - 10 - H(f.last) - 8
+  At(f.note, L, ny, W)
+  local bottom = ny - H(f.note) - 10
+  f.panels.stat:Place(X, st, 312, st - bottom)
+  f:SetHeight(-bottom + 12)
+end
+
+-- 오른쪽 표 열 자리: 카드 안쪽 폭에 비율로
+function PM.WideColumns()
+  local f = frame
+  if not (f and f.wide) then return end
+  local fw = tonumber(f:GetWidth()) or 0
+  local inner = math.max(340, fw - PM.W_LEFT - 12 - 28)
+  local ratio = { 0.27, 0.14, 0.08, 0.27, 0.12, 0.12 }
+  local xs, x = {}, 0
+  for i, r in ipairs(ratio) do xs[i] = x; x = x + inner * r end
+  for i, h in ipairs(f.heads or {}) do
+    h:ClearAllPoints()
+    h:SetPoint("TOPLEFT", f, "TOPLEFT", PM.W_LEFT + 12 + 14 + xs[i] + 4, -42)
+  end
+  for _, row in ipairs(f.rows or {}) do
+    row:SetWidth(inner)
+    for i, k in ipairs(PM.COLS) do
+      row[k]:ClearAllPoints()
+      row[k]:SetPoint("LEFT", row, "LEFT", xs[i] + 4, 0)
+      row[k]:SetWidth(inner * ratio[i] - 6)
+    end
+    row.sub:SetWidth(inner - 8)
+  end
+end
+
+function PM.WideCard(f, key)
+  if f[key] then return f[key] end
+  local S = KQG.Skin
+  local c = { fill = f:CreateTexture(nil, "BACKGROUND", nil, 1) }
+  S.Solid(c.fill, S.T.bg2, 1)
+  c.edge = {}
+  for i = 1, 4 do
+    c.edge[i] = f:CreateTexture(nil, "BACKGROUND", nil, 2)
+    S.Solid(c.edge[i], S.T.lineStrong, 0.55)
+  end
+  f[key] = c
+  return c
+end
+
+function PM.PlaceCard(c, l, t, r, b, f)
+  c.fill:ClearAllPoints()
+  c.fill:SetPoint("TOPLEFT", f, "TOPLEFT", l, t)
+  if r then c.fill:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", r, b) else
+    c.fill:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", l, b)
+    c.fill:SetWidth(PM.W_LEFT)
+  end
+  local e = c.edge
+  for i = 1, 4 do e[i]:ClearAllPoints() end
+  e[1]:SetPoint("TOPLEFT", c.fill, "TOPLEFT") e[1]:SetPoint("TOPRIGHT", c.fill, "TOPRIGHT") e[1]:SetHeight(1)
+  e[2]:SetPoint("BOTTOMLEFT", c.fill, "BOTTOMLEFT") e[2]:SetPoint("BOTTOMRIGHT", c.fill, "BOTTOMRIGHT") e[2]:SetHeight(1)
+  e[3]:SetPoint("TOPLEFT", c.fill, "TOPLEFT") e[3]:SetPoint("BOTTOMLEFT", c.fill, "BOTTOMLEFT") e[3]:SetWidth(1)
+  e[4]:SetPoint("TOPRIGHT", c.fill, "TOPRIGHT") e[4]:SetPoint("BOTTOMRIGHT", c.fill, "BOTTOMRIGHT") e[4]:SetWidth(1)
+end
+
+function PM.ShowCard(c, on)
+  if not c then return end
+  c.fill:SetShown(on)
+  for i = 1, 4 do c.edge[i]:SetShown(on) end
+end
+
+-- 단추 색(B안, 두 배치 공통): 누를 주 단추 = 청록(한 화면 1개), 켜진 것 = 청록 틴트, 보통 = 올린 칸, 못 누름 = 흐리게
+PM.OFF = { fill = "bg2", a = 1, hover = 1, ink = "disabled", edge = "line" }
+function PM.Paint(b, kind)
+  if not b or b.kind == kind then return end
+  b.kind = kind
+  b:SetKind(kind == "off" and "secondary" or kind)
+  if kind == "off" then
+    local S = KQG.Skin
+    b.cK = PM.OFF
+    S.Solid(b.cBg, S.T.bg2, 1)
+    S.Ink(b.cText, S.T.disabled)
+    b.cEdge:Color(S.T.line, 1)
+  end
+end
+function PM.Style()
+  local f = frame
+  if not f then return end
+  local st, Paint = f.st or {}, PM.Paint
+  Paint(f.qbtn, st.qon and "selected" or (st.allPm and "primary" or "off"))
+  Paint(f.btn, st.on and "selected" or (st.allOk and "primary" or "secondary"))
+  for _, b in ipairs({ f.tShare, f.tAccept }) do
+    Paint(b, (b == f.tShare and f.sameOk == false) and "off" or (b.on and "selected" or "secondary"))
+  end
+  for _, b in ipairs({ f.bNext, f.bLock }) do
+    Paint(b, not b.can and "off" or (b.on and "selected" or "secondary"))
+  end
+end
+
+-- 붙을 때 on = true, 뗄 때 false (MainPages.lua의 onDock)
+function PM.SetWide(on)
+  local f = frame
+  if not f or (on and true or false) == (f.wide and true or false) then return end
+  if on then
+    f.wide = true
+    for _, p in pairs(f.panels) do p:Hide() end
+    local L, W = 14, PM.W_LEFT - 28
+    local left, right = PM.WideCard(f, "wCardL"), PM.WideCard(f, "wCardR")
+    PM.PlaceCard(left, 0, 0, nil, 0, f)
+    PM.PlaceCard(right, PM.W_LEFT + 12, 0, 0, 0, f)
+    PM.ShowCard(left, true) PM.ShowCard(right, true)
+    local At = PM.At
+    At(f.hd, L, -14)
+    At(f.c1, L, -40)
+    At(f.c2, L, -60)
+    At(f.qbtn, L, -86, W, 30)
+    At(f.btn, L, -122, W, 30)
+    local half = (W - 6) / 2
+    At(f.tShare, L, -162, half, 26)
+    At(f.tAccept, L + half + 6, -162, half, 26)
+    At(f.bNext, L, -194, half, 26)
+    At(f.bLock, L + half + 6, -194, half, 26)
+    At(f.last, L, -234, W)
+    f.note:ClearAllPoints()
+    f.note:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", L, 14)
+    f.note:SetWidth(W)
+    local RX = PM.W_LEFT + 12 + 14
+    At(f.hd2, RX, -14)
+    for i, row in ipairs(f.rows or {}) do
+      row:ClearAllPoints()
+      row:SetPoint("TOPLEFT", f, "TOPLEFT", RX, -62 - (i - 1) * PM.W_ROW_STEP)
+      row:SetHeight(24)
+      row.bg:ClearAllPoints()
+      row.bg:SetPoint("TOPLEFT", row, "TOPLEFT", 0, 0)
+      row.bg:SetPoint("BOTTOMRIGHT", row, "BOTTOMRIGHT", 0, -14)
+      pcall(row.sub.SetWordWrap, row.sub, false)
+    end
+    if not f.kqgWideHooked and f.HookScript then
+      f.kqgWideHooked = true
+      f:HookScript("OnSizeChanged", function() if f.wide then pcall(PM.WideColumns) end end)
+    end
+    PM.WideColumns()
+  else
+    f.wide = nil
+    f:SetWidth(340)
+    PM.ShowCard(f.wCardL, false) PM.ShowCard(f.wCardR, false)
+    PM.Narrow(0)   -- 줄 수와 높이는 다음 Refresh에서
+  end
+  if f:IsShown() then pcall(Refresh) end
+  if f.tShare and f.tShare.refresh then f.tShare.refresh() end
+  if f.tAccept and f.tAccept.refresh then f.tAccept.refresh() end
+  pcall(PM.LeadButtons)
+end
+PM.Frame = function() return frame end -- 시험용
+KQG.PartySetWide = function(on) PM.SetWide(on) end -- MainPages.lua(메인 창 모험 › 파티)
+
 local function Dock()
   local main = _G["KQGFrame"]
-  if not (frame and main) then return end
+  if not (frame and main) or frame.acDocked then return end
   local base, side = main, "right"
   local gf = _G["KQGGearFrame"]
-  if gf and gf.IsShown and gf:IsShown() then
+  if gf and gf.IsShown and gf:IsShown() and not gf.acDocked then
     base = gf
     local gl, ml = gf:GetLeft(), main:GetLeft()
     if gl and ml and gl < ml then side = "left" end
@@ -2164,16 +2254,14 @@ function PM.LeadButtons()
   local d = KQG.DB()
   local canN = d.partyMode and InParty() and PM.CanLead()
   local canL = KQG.PartyActive() and OwnerName() == Short(UnitName("player"))
-  local function Paint(b, can, on, text)
+  local function Set(b, can, on, text)
     b.can = can and true or false
     b.label:SetText(text)
-    b.label:SetTextColor(can and 1 or 0.55, can and 1 or 0.57, can and 1 or 0.62)
-    if not can then Solid(b.bg, 0.065, 0.065, 0.075, 1)
-    elseif on then Solid(b.bg, 0.26, 0.25, 0.24, 1)
-    else Solid(b.bg, 0.13, 0.13, 0.145, 1) end
+    b.on = on and true or false
   end
-  Paint(f.bNext, canN, PM.nextQ ~= nil, PM.nextQ and "다음 퀘스트 지정 풀기" or "지금 퀘스트를 다음으로")
-  Paint(f.bLock, canL, PM.lockOrder ~= nil, PM.lockOrder and "순서 잠금 풀기" or "순서 잠금")
+  Set(f.bNext, canN, PM.nextQ ~= nil, PM.nextQ and "다음 퀘스트 지정 풀기" or "지금 퀘스트를 다음으로")
+  Set(f.bLock, canL, PM.lockOrder ~= nil, PM.lockOrder and "순서 잠금 풀기" or "순서 잠금")
+  pcall(PM.Style)
 end
 
 function PM.ClickNext()

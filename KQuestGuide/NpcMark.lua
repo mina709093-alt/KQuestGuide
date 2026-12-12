@@ -117,28 +117,15 @@ end
 local ask
 local function ShowAsk(msg, qids)
   if not ask then
-    ask = CreateFrame("Frame", "KQGNoQuestAsk", UIParent, "BackdropTemplate")
-    ask:SetSize(360, 120)
-    ask:SetPoint("TOP", 0, -160)
-    ask:SetFrameStrata("DIALOG")
-    ask:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8x8", edgeFile = "Interface\\Buttons\\WHITE8x8", edgeSize = 1 })
-    ask:SetBackdropColor(0.078, 0.078, 0.090, 0.96)
-    ask:SetBackdropBorderColor(0, 0, 0, 1)
-    ask.text = ask:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-    ask.text:SetPoint("TOP", 0, -14)
-    ask.text:SetWidth(330)
-    local yes = CreateFrame("Button", nil, ask, "UIPanelButtonTemplate")
-    yes:SetSize(100, 24); yes:SetPoint("BOTTOMRIGHT", ask, "BOTTOM", -6, 12); yes:SetText("건너뛰기")
-    yes:SetScript("OnClick", function() ask:Hide(); if ask.qids and KQG.SkipQuests then KQG.SkipQuests(ask.qids) end end)
-    local no = CreateFrame("Button", nil, ask, "UIPanelButtonTemplate")
-    no:SetSize(100, 24); no:SetPoint("BOTTOMLEFT", ask, "BOTTOM", 6, 12); no:SetText("아니요")
-    no:SetScript("OnClick", function() ask:Hide() end)
-    if KQG.Skin then KQG.Skin.FlatButton(yes) KQG.Skin.FlatButton(no) KQG.Skin.TopLine(ask, nil, 2, 1) end
+    ask = KQG.Skin.Notice("KQGNoQuestAsk", "이 퀘스트를 건너뛸까요?", 380)   -- (0.85.0) 공통 알림 카드
+    ask:SetPoint("TOP", UIParent, "TOP", 0, -160)
+    ask:AddButton("건너뛰기", "primary", function() if ask.qids and KQG.SkipQuests then KQG.SkipQuests(ask.qids) end end)
+    ask:AddButton("아니요", "secondary")
     tinsert(UISpecialFrames, "KQGNoQuestAsk")
   end
   ask.qids = qids
-  ask.text:SetText(msg)
-  ask:Show()
+  ask:Show()   -- 보인 뒤에 글 높이를 재야 정확함
+  ask:SetBody(msg, "되돌리기: /kqg back")
   C_Timer.After(30, function() if ask.qids == qids then ask:Hide() end end)
 end
 
@@ -164,7 +151,7 @@ wf:SetScript("OnUpdate", function(_, el)
     if #qs == 0 then return end
     local npc = UnitName("target") or "이 NPC"
     if issecretvalue and issecretvalue(npc) then npc = "이 NPC" end
-    ShowAsk(("%s에게 다가갔지만 대화창이 열리지 않았어요.\n「%s」를 지금 받을 수 없는 것 같아요.\n이 퀘스트를 건너뛸까요? (되돌리기: /kqg back)"):format(npc, w.label), qs)
+    ShowAsk(("%s에게 다가갔지만 대화창이 열리지 않았어요.\n「%s」를 지금 받을 수 없는 것 같아요."):format(npc, w.label), qs)
   end
 end)
 

@@ -1,6 +1,7 @@
 -- (0.41.0) 간단 보기: 안내 창(KQGFrame) 위에 새로 그리는 깔끔한 화면
---   * DaylightUI의 디자인 말투(어두운 바탕, 얇은 그라데이션 선, 색으로 구분한 글씨, 얇은 진행 막대)를 따릅니다.
---     DaylightUI 파일은 가져다 쓰지 않습니다. 설치되어 있으면 강조색만 DaylightUI.Style.Accent()로 읽습니다.
+--   * (0.83.0) B안 디자인(AGENTS.md 0절): 머리 띠 + 카드(지역·지금 할 일·다음·펼친 목록) + 단추. 공통 작은 창 부품
+--     (Skin.lua S.MiniHead·S.Panel·S.IconButton·S.NewButton)만 쓰고, 색은 S.T만 읽습니다. 강조색은 청록 하나입니다.
+--   * 제목 왼쪽 로고 단추는 통합 메인 창을 열고 닫습니다(코어 AzerothCompanion이 있을 때만 보임).
 --   * 예전 화면은 "자세히 보기"로 그대로 남습니다 (db.view = "full", /kqg 보기 자세히).
 --   * KQuestGuide.lua의 Refresh가 Guide.Hud(값과 동작을 묶은 표)를 넘겨 K.HudRender를 부릅니다.
 --     그 파일의 바깥 local을 늘리지 않기 위해 이 파일에 따로 둡니다.
@@ -8,16 +9,16 @@
 local K = KQG
 if type(K) ~= "table" then return end
 
-local W, PAD = 300, 14
-local IW = W - PAD * 2       -- 안쪽 너비 272
+local W, PAD = 340, 14       -- (0.84.0) 300이던 너비를 자세히 보기와 같게(글이 잘렸음)
+local IW = W - PAD * 2       -- 안쪽 너비 312
 local FULL_W = 340           -- 자세히 보기 창 너비
 local LIST_N, NEXT_N, OBJ_N = 6, 3, 4
 
 -- 색과 도우미는 Skin.lua (KQG.Skin)
 local S = K.Skin
 if type(S) ~= "table" then return end
-local INK, BG, BORDER, GRAD = S.INK, S.BG, S.BORDER, S.GRAD
-local Accent, Solid, Grad = S.Accent, S.Solid, S.Grad
+local T, Solid = S.T, S.Solid
+local INK = { title = T.text, text = T.text, label = T.text2, off = T.muted, good = T.success, warn = T.warning, bad = T.danger, blue = T.info }
 
 local KIND = {
   accept = { "수락", INK.warn },
@@ -58,26 +59,23 @@ local function NewFS(parent, size, bold, c, w, justify)
 end
 
 local function NoWrap(fs) pcall(fs.SetWordWrap, fs, false) return fs end
+-- (0.84.0) 긴 글은 자르지 않고 두 줄까지 내려 씀
+local function Wrap2(fs)
+  pcall(fs.SetWordWrap, fs, true)
+  pcall(fs.SetMaxLines, fs, 2)
+  pcall(fs.SetSpacing, fs, 2)
+  return fs
+end
+-- 너비 제한을 풀고 잰 한 줄 너비
+local function FreeW(fs, def)
+  fs:SetWidth(0)
+  return math.ceil(TextW(fs, def)) + 2
+end
 
 local function At(o, h, x, y)
   o:ClearAllPoints()
   o:SetPoint("TOPLEFT", h, "TOPLEFT", x, y)
   o:Show()
-end
-
--- 글씨만 있는 작은 버튼 (≡, -, X)
-local function GlyphBtn(parent, text, fn)
-  local b = CreateFrame("Button", nil, parent)
-  b:SetWidth(20)
-  b:SetHeight(20)
-  b.fs = NewFS(b, 14, true, INK.off, nil, "CENTER")
-  b.fs:SetPoint("CENTER", b, "CENTER", 0, 0)
-  b.fs:SetText(text)
-  b.col = INK.off
-  b:SetScript("OnEnter", function() b.fs:SetTextColor(INK.title[1], INK.title[2], INK.title[3]) end)
-  b:SetScript("OnLeave", function() b.fs:SetTextColor(b.col[1], b.col[2], b.col[3]) end)
-  b:SetScript("OnClick", function() fn(b) end)
-  return b
 end
 
 -- 옅은 면이 깔린 버튼 (줄, 알약, 아래 버튼)
@@ -87,7 +85,7 @@ local function WashBtn(parent, w, hgt, size, bold)
   b:SetHeight(hgt)
   b.bg = b:CreateTexture(nil, "BACKGROUND")
   b.bg:SetAllPoints(b)
-  b.base, b.baseA, b.hoverA = { 1, 1, 1 }, 0, 0.06
+  b.base, b.baseA, b.hoverA = T.bg4, 0, 1
   Solid(b.bg, b.base, 0)
   b.fs = NewFS(b, size or 12, bold, INK.text)
   b:SetScript("OnEnter", function()
@@ -106,14 +104,30 @@ local function SetWash(b, c, a, ha)
   Solid(b.bg, c, a)
 end
 
--- 진행 수 색: 빨강 → 주황 → 초록
-local function Mix(a, b, t)
-  return { a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t, a[3] + (b[3] - a[3]) * t }
+-- 아래 단추(공통 S.NewButton)에 이 파일의 fn·tip 방식을 붙임
+local function ActBtn(parent, text, kind, w, hgt)
+  local b = S.NewButton(parent, text, kind, w, hgt)
+  b.fs = b.cText
+  b:SetScript("OnClick", function() if b.fn then b.fn(b) end end)
+  b:HookScript("OnEnter", function() if b.tip then pcall(b.tip, b) end end)
+  b:HookScript("OnLeave", function() if b.tip and GameTooltip then pcall(GameTooltip.Hide, GameTooltip) end end)
+  return b
 end
-local function RatioColor(r)
-  if r >= 1 then return INK.good end
-  if r < 0.5 then return Mix(INK.bad, INK.warn, r * 2) end
-  return Mix(INK.warn, INK.good, (r - 0.5) * 2)
+
+-- 제목 왼쪽 로고: 코어가 있으면 메인 창 열기·닫기(예전 창 스위치가 켜져 있으면 예전 비서 창), 없으면 숨김
+--   그림은 코어 폴더의 것을 씁니다. 자세히 보기(KQuestGuide.lua LayoutFrame)도 이 함수를 부릅니다.
+local LOGO = "Interface\\AddOns\\AzerothCompanion\\media\\Logo.tga"
+local function OpenMainWindow()
+  local a = rawget(_G, "AzerothCompanion")
+  if type(a) == "table" and type(a.OpenHub) == "function" then pcall(a.OpenHub) end
+end
+function K.HeadLogo(head)
+  local a = rawget(_G, "AzerothCompanion")
+  if type(a) == "table" and type(a.OpenHub) == "function" and type(a.OpenMain) == "function" then
+    head:SetLogo(LOGO, OpenMainWindow, "아제로스 비서", "누르면 메인 창을 열고, 다시 누르면 닫습니다.")
+  else
+    head:SetLogo(nil)
+  end
 end
 
 -- 화면 조각 만들기 (한 번만) ------------------------------------------------------
@@ -128,59 +142,43 @@ local function Build(f, ctx)
   h.ctx = ctx
   h.saved = {}
 
-  h.bg = h:CreateTexture(nil, "BACKGROUND")
-  h.bg:SetPoint("TOPLEFT", h, "TOPLEFT", 1, -1)
-  h.bg:SetPoint("BOTTOMRIGHT", h, "BOTTOMRIGHT", -1, 1)
-  h.edges = {}
-  for _, def in ipairs({ { "TOPLEFT", "TOPRIGHT", "h" }, { "BOTTOMLEFT", "BOTTOMRIGHT", "h" },
-    { "TOPLEFT", "BOTTOMLEFT", "w" }, { "TOPRIGHT", "BOTTOMRIGHT", "w" } }) do
-    local t = h:CreateTexture(nil, "BORDER")
-    t:SetPoint(def[1], h, def[1], 0, 0)
-    t:SetPoint(def[2], h, def[2], 0, 0)
-    if def[3] == "h" then t:SetHeight(1) else t:SetWidth(1) end
-    h.edges[#h.edges + 1] = t
-  end
-
-  -- 머리: 제목, 오류 표시, ≡ 메뉴, 최소화, 닫기
-  h.title = NewFS(h, 16, true, INK.title)
-  h.title:SetText("퀘스트 길잡이")
-  h.close = GlyphBtn(h, "X", function() f:Hide() end)
-  h.close:SetPoint("TOPRIGHT", h, "TOPRIGHT", -8, -9)
-  h.min = GlyphBtn(h, "-", function()
+  -- 머리: 로고(메인 창), 제목, 오류 표시, ≡ 메뉴, 최소화, 닫기
+  h.head = S.MiniHead(h, "퀘스트 길잡이")
+  h.title = h.head.title
+  h.close = S.IconButton(h, "×", function() f:Hide() end)
+  h.close:SetPoint("TOPRIGHT", h, "TOPRIGHT", -8, -8)
+  h.min = S.IconButton(h, "-", function()
     local db = ctx.db()
     db.min = not db.min
     ctx.setDirty()
     ctx.refresh()
   end)
+  h.min.fs = h.min.cText
   h.min:SetPoint("RIGHT", h.close, "LEFT", -2, 0)
-  h.menuBtn = GlyphBtn(h, "≡", function(b) K.HudMenu(f, b) end)
+  h.menuBtn = S.IconButton(h, "≡", function(b) K.HudMenu(f, b) end)
   h.menuBtn:SetPoint("RIGHT", h.min, "LEFT", -2, 0)
-  h.bug = WashBtn(h, 56, 18, 11, true)
-  h.bug.fs:SetPoint("CENTER", h.bug, "CENTER", 0, 0)
-  h.bug.fs:SetJustifyH("CENTER")
-  h.bug.fs:SetTextColor(1, 1, 1)
-  SetWash(h.bug, INK.bad, 0.55, 0.8)
+  h.bug = ActBtn(h, "", "danger", 56, 20)
   h.bug:SetPoint("RIGHT", h.menuBtn, "LEFT", -6, 0)
   h.bug.fn = function() ctx.report() end
-  h.g1 = h:CreateTexture(nil, "ARTWORK")
-  h.g2 = h:CreateTexture(nil, "ARTWORK")
-  for _, t in ipairs({ h.g1, h.g2 }) do t:SetHeight(2) t:SetWidth(IW / 2) end
+  -- 글 뒤에 까는 카드: 지역, 지금 할 일(왼쪽 청록 막대), 다음, 펼친 목록
+  h.panels = { info = S.Panel(h), card = S.Panel(h, true), next = S.Panel(h), list = S.Panel(h) }
 
   -- 지역 줄과 이동 안내
-  h.zone = NoWrap(NewFS(h, 12, false, INK.label, 150))
-  h.eval = NoWrap(NewFS(h, 11, false, INK.off, IW - 150, "RIGHT"))
-  h.party = NewFS(h, 11, false, INK.off, IW)
-  h.xp = NoWrap(NewFS(h, 11, false, INK.off, IW))   -- (0.66.0) 시간당 경험치·다음 레벨까지 (Journal.lua)
+  h.zone = NoWrap(NewFS(h, 12, true, INK.text, IW - 20))
+  h.eval = NoWrap(NewFS(h, 11, false, INK.label, nil, "RIGHT"))
+  h.party = NewFS(h, 11, false, INK.label, IW - 20)
+  h.xp = Wrap2(NewFS(h, 11, false, INK.label, IW - 20))   -- (0.66.0) 시간당 경험치·다음 레벨까지 (Journal.lua)
   h.bnBar = h:CreateTexture(nil, "ARTWORK")
   h.bnBar:SetWidth(2)
-  h.bn1 = NewFS(h, 12, true, INK.warn, IW - 10)
-  h.bn2 = NewFS(h, 11, false, INK.off, IW - 10)
+  Solid(h.bnBar, INK.warn, 1)
+  h.bn1 = NewFS(h, 12, true, INK.warn, IW - 30)
+  h.bn2 = NewFS(h, 11, false, INK.label, IW - 30)
 
   -- (0.63.0) 직업 퀘스트 띠 (ClassQuest.lua). 누르면 길 안내
   h.cls = WashBtn(h, IW, 20, 11)
   h.cls.fs:SetPoint("LEFT", h.cls, "LEFT", 6, 0)
   h.cls.fs:SetWidth(IW - 12)
-  NoWrap(h.cls.fs)
+  Wrap2(h.cls.fs)
   h.cls.fn = function(b) if b.qid and K.Class then K.Class.Guide(b.qid) ctx.setDirty() end end
   h.cls.tip = function(b)
     if not (b.qid and GameTooltip and K.Class) then return end
@@ -192,25 +190,25 @@ local function Build(f, ctx)
   end
 
   -- 지금 할 일 카드
-  h.card = h:CreateTexture(nil, "BORDER")
-  h.cap = NewFS(h, 10, false, INK.off, IW - 20)
+  h.cap = NewFS(h, 11, true, INK.label, IW - 20)
   h.ctitle = NewFS(h, 15, true, INK.title, IW - 20)
-  h.cwhere = NewFS(h, 11, false, INK.off, IW - 20)
+  h.cwhere = NewFS(h, 11, false, INK.label, IW - 20)
   h.orow = {}
   for i = 1, OBJ_N do
     local o = {}
-    o.text = NoWrap(NewFS(h, 11, false, INK.text, IW - 20 - 54))
+    o.text = Wrap2(NewFS(h, 11, false, INK.text, IW - 20 - 54))
     o.cnt = NoWrap(NewFS(h, 11, true, INK.text, 54, "RIGHT"))
     o.track = h:CreateTexture(nil, "ARTWORK")
     o.track:SetHeight(3)
     o.track:SetWidth(IW - 20)
+    Solid(o.track, T.bg4, 1)
     o.fill = h:CreateTexture(nil, "OVERLAY")
     o.fill:SetHeight(3)
     h.orow[i] = o
   end
-  h.cinfo = NewFS(h, 11, false, INK.off, IW - 20)
+  h.cinfo = NewFS(h, 11, false, INK.label, IW - 20)
   -- (0.56.0) 진행 고정 켜기·끄기 (Active.lua). 켜져 있으면 지금 퀘스트를 끝낼 때까지 안내
-  h.hold = WashBtn(h, 58, 16, 10, true)
+  h.hold = WashBtn(h, 58, 18, 11, true)
   h.hold.fs:SetPoint("CENTER", h.hold, "CENTER", 0, 0)
   h.hold.fs:SetJustifyH("CENTER")
   h.hold.fn = function()
@@ -228,16 +226,15 @@ local function Build(f, ctx)
   end
 
   -- 다음
-  h.ncap = NewFS(h, 10, false, INK.off, IW)
+  h.ncap = NewFS(h, 11, true, INK.label, IW - 20)
   h.ncap:SetText("다음")
   h.nrow = {}
   for i = 1, NEXT_N do
-    local r = WashBtn(h, IW, 20, 12)
-    r.fs:SetPoint("LEFT", r, "LEFT", 4, 0)
-    r.fs:SetWidth(IW - 92)
-    NoWrap(r.fs)
-    r.right = NoWrap(NewFS(r, 11, false, INK.off, 84, "RIGHT"))
-    r.right:SetPoint("RIGHT", r, "RIGHT", -4, 0)
+    local r = WashBtn(h, IW - 8, 22, 12)
+    r.fs:SetPoint("LEFT", r, "LEFT", 6, 0)
+    Wrap2(r.fs)
+    r.right = NoWrap(NewFS(r, 11, false, INK.off, nil, "RIGHT"))
+    r.right:SetPoint("RIGHT", r, "RIGHT", -6, 0)
     r.fn = function(b) if b.step then ctx.pin(b.step.key) end end
     r.tip = function(b)
       if not (b.step and GameTooltip) then return end
@@ -259,7 +256,8 @@ local function Build(f, ctx)
   -- 알약 (완료 가능 · 보류 · 선행) 과 펼친 목록
   h.pill = {}
   for i, key in ipairs({ "ready", "def", "lock", "class" }) do   -- (0.63.0) class = 직업 퀘스트
-    local p = WashBtn(h, 80, 20, 11, true)
+    local p = WashBtn(h, 80, 22, 11, true)
+    p.edge = S.Edge(p, T.lineStrong, 1)
     p.fs:SetPoint("CENTER", p, "CENTER", 0, 0)
     p.fs:SetJustifyH("CENTER")
     p.key = key
@@ -271,26 +269,20 @@ local function Build(f, ctx)
   end
   h.lrow = {}
   for i = 1, LIST_N do
-    local r = WashBtn(h, IW, 18, 11)
-    r.fs:SetPoint("LEFT", r, "LEFT", 8, 0)
-    r.fs:SetWidth(IW - 12)
-    NoWrap(r.fs)
+    local r = WashBtn(h, IW - 8, 20, 11)
+    r.fs:SetPoint("LEFT", r, "LEFT", 6, 0)
+    r.fs:SetWidth(IW - 20)
+    Wrap2(r.fs)
     r.fn = function(b) if b.act then b.act() ctx.setDirty() end end
     h.lrow[i] = r
   end
 
   -- 아래 버튼 세 개
   local bw = math.floor((IW - 12) / 3)
-  h.bGuide = WashBtn(h, bw, 24, 12, true)
-  h.bSkip = WashBtn(h, bw, 24, 12)
-  h.bRef = WashBtn(h, bw, 24, 12)
-  for _, b in ipairs({ h.bGuide, h.bSkip, h.bRef }) do
-    b.fs:SetPoint("CENTER", b, "CENTER", 0, 0)
-    b.fs:SetJustifyH("CENTER")
-    SetWash(b, { 1, 1, 1 }, 0.05, 0.10)
-  end
+  h.bGuide = ActBtn(h, "", "primary", bw, 26)
+  h.bSkip = ActBtn(h, "건너뛰기", "secondary", bw, 26)
+  h.bRef = ActBtn(h, "퀘스트 갱신", "secondary", bw, 26)
   h.bGuide.fn = function() ctx.toggleGuide() end
-  h.bSkip.fs:SetText("건너뛰기")
   h.bSkip.fn = function() ctx.skipStep() end
   h.bSkip.tip = function(b)
     if not GameTooltip then return end
@@ -299,7 +291,6 @@ local function Build(f, ctx)
     GameTooltip:AddLine("퀘스트는 그대로 두고 안내만 다음으로 넘깁니다.", 0.8, 0.8, 0.8, true)
     GameTooltip:Show()
   end
-  h.bRef.fs:SetText("퀘스트 갱신")
   h.bRef.fn = function() ctx.refreshQuests() end
   h.bRef.tip = function(b)
     if not GameTooltip then return end
@@ -319,6 +310,7 @@ end
 local function MenuItems(f, ctx)
   local db = ctx.db()
   local items = {
+    { "퀘스트 목록 · 찾기", function() if K.QuestSearch then K.QuestSearch.Open(nil, "guide") end end },   -- (0.73.0)
     { "던전 퀘스트", function() if K.DungeonCommand then K.DungeonCommand("") end end },
     { "추천 장비 습득 퀘스트", function() if K.ToggleGear then K.ToggleGear() end end },
     { "파티", function() if K.ToggleParty then K.ToggleParty() end end },
@@ -354,14 +346,14 @@ function K.HudMenu(f, anchor)
   if not m then
     m = CreateFrame("Frame", nil, h)
     pcall(m.SetFrameStrata, m, "DIALOG")
-    m:SetWidth(180)
+    m:SetWidth(196)
     m.bg = m:CreateTexture(nil, "BACKGROUND")
     m.bg:SetAllPoints(m)
-    Solid(m.bg, BORDER, 1)
+    Solid(m.bg, T.lineStrong, 1)
     m.in_ = m:CreateTexture(nil, "BORDER")
     m.in_:SetPoint("TOPLEFT", m, "TOPLEFT", 1, -1)
     m.in_:SetPoint("BOTTOMRIGHT", m, "BOTTOMRIGHT", -1, 1)
-    Solid(m.in_, { 0.11, 0.11, 0.125 }, 0.98)
+    Solid(m.in_, T.bg1, 1)
     m.btn, m.sep = {}, {}
     h.menu = m
   end
@@ -374,9 +366,9 @@ function K.HudMenu(f, anchor)
       bi = bi + 1
       local b = m.btn[bi]
       if not b then
-        b = WashBtn(m, 172, 20, 12)
+        b = WashBtn(m, 188, 24, 12)
         b.fs:SetPoint("LEFT", b, "LEFT", 8, 0)
-        b.fs:SetWidth(160)
+        b.fs:SetWidth(174)
         NoWrap(b.fs)
         m.btn[bi] = b
       end
@@ -390,15 +382,15 @@ function K.HudMenu(f, anchor)
         if keep and m:IsShown() then m:Hide() K.HudMenu(f, anchor) end
       end
       At(b, m, 4, y)
-      y = y - 20
+      y = y - 24
     else
       si = si + 1
       local s = m.sep[si]
       if not s then
         s = m:CreateTexture(nil, "ARTWORK")
         s:SetHeight(1)
-        s:SetWidth(164)
-        Solid(s, INK.off, 0.35)
+        s:SetWidth(180)
+        Solid(s, T.line, 1)
         m.sep[si] = s
       end
       At(s, m, 8, y - 4)
@@ -418,15 +410,8 @@ function K.HudApplyBg(f)
   if not h then return end
   local db = h.ctx.db()
   local a = 1 - (db.transp or 0) / 100
-  Solid(h.bg, BG, 0.95 * a)
-  for _, e in ipairs(h.edges) do Solid(e, BORDER, a) end
-  Grad(h.g1, GRAD[1], GRAD[2], a)
-  Grad(h.g2, GRAD[2], GRAD[3], a)
-  Solid(h.card, { 1, 1, 1 }, 0.035 * a + 0.01)
-  Solid(h.bnBar, INK.warn, a)
-  local ac = Accent()
-  SetWash(h.bGuide, ac, 0.28, 0.42)
-  for _, o in ipairs(h.orow) do Solid(o.track, { 1, 1, 1 }, 0.08) end
+  h.head:Alpha(a)
+  for _, pn in pairs(h.panels) do pn:Alpha(a) end
 end
 
 -- 예전 화면 조각 숨기기 / 되살리기 --------------------------------------------------
@@ -602,10 +587,10 @@ Render = function(f, ctx)
 
   local steps = ctx.steps()
   local cm = ctx.curMap()
-  local y = -12
+  local ix = PAD + 10
 
   -- 머리
-  At(h.title, h, PAD, y)
+  K.HeadLogo(h.head)
   h.min.fs:SetText(min and "+" or "-")
   local nb = ctx.bugCount()
   if nb > 0 then
@@ -614,28 +599,33 @@ Render = function(f, ctx)
   else
     h.bug:Hide()
   end
-  y = y - 26
-  h.g1:ClearAllPoints()
-  h.g1:SetPoint("TOPLEFT", h, "TOPLEFT", PAD, y)
-  h.g2:ClearAllPoints()
-  h.g2:SetPoint("TOPLEFT", h, "TOPLEFT", PAD + IW / 2, y)
-  y = y - 2 - 10
+  local y = -38 - 10
 
-  -- 지역 줄 / 이동 안내
+  -- 지역 카드: 지역·평가, 파티, 경험치, 이동 안내
   if not min then
+    local top = y
+    y = y - 9
     local zt = cm and ctx.mapname(cm) or "알 수 없음"
     local am = ctx.anchorMap()
-    if am and cm and am ~= cm then zt = zt .. Col(INK.off, "  기준 " .. ctx.mapname(am)) end
+    local long = am and cm and am ~= cm
+    if long then zt = zt .. Col(INK.off, "  기준 " .. ctx.mapname(am)) end
     h.zone:SetText(zt)
-    At(h.zone, h, PAD, y)
     local ev = ctx.eval()
     h.eval:SetText(Col(EvalDot(ctx, ev), "●") .. " " .. tostring(ev.text or ""))
-    At(h.eval, h, PAD + 150, y)
-    y = y - 18
+    -- 한 줄에 둘 다 안 들어가면 평가는 아래 줄로(글이 잘리지 않게)
+    local zw, ew = FreeW(h.zone, 120), FreeW(h.eval, 122)
+    long = zw + ew + 8 > IW - 20
+    h.zone:SetWidth(long and (IW - 20) or zw)
+    At(h.zone, h, ix, y)
+    if long then y = y - 17 end
+    h.eval:SetWidth(long and (IW - 20) or ew)
+    h.eval:SetJustifyH(long and "LEFT" or "RIGHT")
+    At(h.eval, h, long and ix or (ix + IW - 20 - ew), y)
+    y = y - 17
     local pn = K.PartyNote and K.PartyNote()
     if type(pn) == "string" and pn ~= "" then
       h.party:SetText(pn)
-      At(h.party, h, PAD, y)
+      At(h.party, h, ix, y)
       y = y - TextH(h.party) - 4
     else
       h.party:Hide()
@@ -643,8 +633,8 @@ Render = function(f, ctx)
     local okX, xn = pcall(function() return K.XPNote and K.XPNote() end)
     if okX and type(xn) == "string" then
       h.xp:SetText(xn)
-      At(h.xp, h, PAD, y)
-      y = y - 16
+      At(h.xp, h, ix, y)
+      y = y - TextH(h.xp) - 4
     else
       h.xp:Hide()
     end
@@ -658,22 +648,26 @@ Render = function(f, ctx)
       t1, t2 = Col(INK.off, "이 지역 퀘스트 자료가 없습니다"), "퀘스트가 없다는 뜻은 아닙니다"
     end
     if t1 then
-      y = y - 2
+      y = y - 3
       h.bn1:SetText(t1)
       h.bn2:SetText(t2)
-      At(h.bn1, h, PAD + 10, y)
+      At(h.bn1, h, ix + 10, y)
       local bh = TextH(h.bn1) + 2
-      At(h.bn2, h, PAD + 10, y - bh)
+      At(h.bn2, h, ix + 10, y - bh)
       bh = bh + TextH(h.bn2)
       h.bnBar:ClearAllPoints()
-      h.bnBar:SetPoint("TOPLEFT", h, "TOPLEFT", PAD, y)
+      h.bnBar:SetPoint("TOPLEFT", h, "TOPLEFT", ix, y)
       h.bnBar:SetHeight(bh)
       h.bnBar:Show()
-      y = y - bh - 10
+      y = y - bh - 4
     else
       h.bn1:Hide() h.bn2:Hide() h.bnBar:Hide()
     end
+    y = y - 5
+    h.panels.info:Place(PAD, top, IW, top - y)
+    y = y - 8
   else
+    h.panels.info:Hide()
     h.zone:Hide() h.eval:Hide() h.party:Hide() h.xp:Hide() h.bn1:Hide() h.bn2:Hide() h.bnBar:Hide()
   end
 
@@ -690,8 +684,10 @@ Render = function(f, ctx)
     h.cls.fs:SetText(Col(CI, "직업") .. "  " .. ctx.qname(clsTop.id) .. Col(INK.off, "  " .. (K.Class.LABEL[clsTop.state] or "")
       .. ((okW and wt and clsTop.state ~= "ready" and clsTop.state ~= "doing") and (" · " .. wt) or "")))
     SetWash(h.cls, CI, 0.10, 0.20)
+    local ch = math.max(22, math.ceil(TextH(h.cls.fs)) + 8)
+    h.cls:SetHeight(ch)
     At(h.cls, h, PAD, y)
-    y = y - 20 - 6
+    y = y - ch - 8
   else
     h.cls.qid = nil
     h.cls:Hide()
@@ -699,18 +695,17 @@ Render = function(f, ctx)
 
   -- 지금 할 일 카드
   local top = y
-  local ix = PAD + 10
-  y = y - 8
+  y = y - 9
   h.cap:SetText("지금 할 일" .. (db.guideOff and Col(INK.warn, "  ·  안내 꺼짐") or ""))
   At(h.cap, h, ix, y)
   local capY = y
-  y = y - TextH(h.cap) - 4
+  y = y - TextH(h.cap) - 8
   local g = steps[1]
   if g and not min and K.ActiveCommand then
     local on = not (db.activeHold == false)
     local shown = on and K.ActiveShown and K.ActiveShown(g)
     h.hold.fs:SetText(shown and "고정 중" or (on and "고정 켬" or "고정 끔"))
-    local c = shown and INK.warn or INK.off
+    local c = shown and T.accentText or INK.off
     h.hold.fs:SetTextColor(c[1], c[2], c[3])
     h.hold:ClearAllPoints()
     h.hold:SetPoint("TOPRIGHT", h, "TOPLEFT", ix + IW - 20, capY + 2)
@@ -732,25 +727,25 @@ Render = function(f, ctx)
     h.cwhere:SetText(t2)
   end
   At(h.ctitle, h, ix, y)
-  y = y - TextH(h.ctitle) - 3
+  y = y - TextH(h.ctitle) - 5
   At(h.cwhere, h, ix, y)
   y = y - TextH(h.cwhere) - 6
   for i = 1, OBJ_N do
     local o, d = h.orow[i], objs[i]
     if d then
-      local c = RatioColor(d.r)
+      local c = d.r >= 1 and INK.good or T.accent
       o.text:SetText(d.name)
       o.text:SetTextColor(d.r >= 1 and INK.off[1] or INK.text[1], d.r >= 1 and INK.off[2] or INK.text[2], d.r >= 1 and INK.off[3] or INK.text[3])
       o.cnt:SetText((d.have and d.need) and (d.have .. " / " .. d.need) or (d.r >= 1 and "완료" or ""))
-      o.cnt:SetTextColor(c[1], c[2], c[3])
+      S.Ink(o.cnt, d.r >= 1 and INK.good or INK.text)
       At(o.text, h, ix, y)
       At(o.cnt, h, ix + IW - 20 - 54, y)
-      y = y - 14
+      y = y - TextH(o.text) - 3
       At(o.track, h, ix, y)
       local fw = math.floor((IW - 20) * d.r + 0.5)
       if fw >= 1 then
         o.fill:SetWidth(fw)
-        Solid(o.fill, c, 0.9)
+        Solid(o.fill, c, 1)
         At(o.fill, h, ix, y)
       else
         o.fill:Hide()
@@ -780,34 +775,43 @@ Render = function(f, ctx)
     h.cinfo:Hide()
   end
   y = y - 4
-  h.card:ClearAllPoints()
-  h.card:SetPoint("TOPLEFT", h, "TOPLEFT", PAD, top)
-  h.card:SetPoint("TOPRIGHT", h, "TOPRIGHT", -PAD, top)
-  h.card:SetHeight(top - y)
-  h.card:Show()
-  y = y - 12
+  h.panels.card:Place(PAD, top, IW, top - y)
+  y = y - 8
 
   -- 다음
-  local nn = 0
+  local nn, ntop = 0, y
   for i = 1, NEXT_N do
     local r, st = h.nrow[i], (not min) and steps[i + 1] or nil
     if st then
       if nn == 0 then
-        At(h.ncap, h, PAD, y)
-        y = y - TextH(h.ncap) - 3
+        y = y - 9
+        At(h.ncap, h, ix, y)
+        y = y - TextH(h.ncap) - 4
       end
       nn = nn + 1
       r.step = st
       r.fs:SetText(TitleText(ctx, st))
       r.right:SetText(RightText(ctx, st))
-      At(r, h, PAD, y)
-      y = y - 20
+      local rw = math.min(120, FreeW(r.right, 64))
+      r.right:SetWidth(rw)
+      r.fs:SetWidth(IW - 8 - 12 - rw - 8)
+      local rh = math.max(22, math.ceil(TextH(r.fs)) + 8)
+      r:SetHeight(rh)
+      At(r, h, PAD + 4, y)
+      y = y - rh
     else
       r.step = nil
       r:Hide()
     end
   end
-  if nn == 0 then h.ncap:Hide() else y = y - 8 end
+  if nn == 0 then
+    h.ncap:Hide()
+    h.panels.next:Hide()
+  else
+    y = y - 5
+    h.panels.next:Place(PAD, ntop, IW, ntop - y)
+    y = y - 8
+  end
 
   -- 알약과 펼친 목록
   local lists = { ready = {}, def = {}, lock = {}, class = {} }
@@ -863,9 +867,10 @@ Render = function(f, ctx)
       p.fs:SetText(Col(def[2], def[1]) .. "  " .. n .. (on and "  ▲" or ""))
       local pw = TextW(p.fs, 70) + 20
       p:SetWidth(pw)
-      SetWash(p, on and def[2] or { 1, 1, 1 }, on and 0.18 or 0.05, on and 0.26 or 0.10)
+      SetWash(p, on and T.accentTint or T.bg3, 1, 0.75)
+      p.edge:Color(on and T.accentDeep or T.lineStrong, 1)
       -- (0.63.0) 알약이 넷이 되어 창 너비를 넘으면 다음 줄로
-      if anyPill and px + pw > PAD + IW then px = PAD y = y - 20 - 4 end
+      if anyPill and px + pw > PAD + IW then px = PAD y = y - 22 - 4 end
       At(p, h, px, y)
       px = px + pw + 6
       anyPill = true
@@ -873,22 +878,30 @@ Render = function(f, ctx)
       p:Hide()
     end
   end
-  if anyPill then y = y - 20 - 6 end
+  if anyPill then y = y - 22 - 8 end
   local list = h.open and lists[h.open] or {}
+  local ltop = y
+  if #list > 0 then y = y - 4 end
   for i = 1, LIST_N do
     local r, it = h.lrow[i], list[i]
     if it then
       r.fs:SetText(it[1])
       r.act = it[2]
-      At(r, h, PAD, y)
-      y = y - 18
+      local rh = math.max(20, math.ceil(TextH(r.fs)) + 7)
+      r:SetHeight(rh)
+      At(r, h, PAD + 4, y)
+      y = y - rh
     else
       r.act = nil
       r:Hide()
     end
   end
   if #list > 0 then
-    y = y - 6
+    y = y - 4
+    h.panels.list:Place(PAD, ltop, IW, ltop - y)
+    y = y - 8
+  else
+    h.panels.list:Hide()
   end
 
   -- 아래 버튼
@@ -897,7 +910,7 @@ Render = function(f, ctx)
   At(h.bGuide, h, PAD, y)
   At(h.bSkip, h, PAD + bw + 6, y)
   At(h.bRef, h, PAD + (bw + 6) * 2, y)
-  y = y - 24 - 12
+  y = y - 26 - 12
 
   f:SetHeight(-y)
 end
