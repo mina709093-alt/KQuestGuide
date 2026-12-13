@@ -3713,8 +3713,10 @@ SlashCmdList["KQG"] = function(msg)
     if KQG.PartyCommand then KQG.PartyCommand(string.sub(msg, 7)) end
   elseif msg == "던전" or msg == "dungeon" or string.sub(msg, 1, 7) == "dungeon" then
     if KQG.DungeonCommand then KQG.DungeonCommand(msg:match("^%S+%s+(.*)$") or "") end
-  elseif msg == "추천" or msg == "recommend" then
-    if KQG.RecommendToggle then KQG.RecommendToggle() end
+  elseif msg == "추천" or msg == "recommend" or msg:sub(1, 7) == "추천 " or msg:sub(1, 10) == "recommend " then
+    -- (0.93.0) /kqg 추천 [진단|알림] → Recommend.lua KQG.RecommendCommand
+    if KQG.RecommendCommand then KQG.RecommendCommand((msg:gsub("^%S+%s*", "")))
+    elseif KQG.RecommendToggle then KQG.RecommendToggle() end
   elseif msg == "기록" or msg == "journal" then
     if KQG.JournalCommand then KQG.JournalCommand() end
   elseif msg == "수집" or msg == "found" then

@@ -54,9 +54,7 @@ E.DEFS = {
     fit = false, onDock = function(_, on) if K.DungeonSetWide then K.DungeonSetWide(on) end end,
     wrap = function() return K, "DungeonCommand" end,
     open = function() if K.DungeonCommand then K.DungeonCommand("") end end },
-  { key = "recommend", cat = "adventure", id = "recommend", title = "추천", order = 30, frame = "KQGRecommendFrame", top = 36,
-    wrap = function() return K, "RecommendToggle" end,
-    open = function() if K.RecommendToggle then K.RecommendToggle() end end },
+  -- (0.93.0) 추천(KQGRecommendFrame)은 예전 창을 없앴고 KitPages.lua 카드 페이지만 있습니다
   -- (0.78.0) 정리 창 두 개와 레벨 기록은 작은 창을 가운데·배율로 띄우지 않고 페이지 전체에 폄(fit = false + stretch)
   { key = "cleanup", cat = "adventure", id = "cleanup", title = "정리", order = 40, frame = "KQGCleanupFrame", top = 32,
     fit = false, chrome = FlatChrome, stretch = FlatStretch, secure = true, wrap = function() return K, "CleanupOpen" end,

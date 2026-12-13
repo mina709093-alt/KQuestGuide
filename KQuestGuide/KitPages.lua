@@ -1,6 +1,7 @@
 -- (0.80.0) 통합 메인 창 카드 페이지 — 코어 공통 페이지 틀(AzerothCompanion.Get("Kit"), 코어 0.5.0+)로 새로 그린 길잡이 화면
 --   AGENTS.md 0-0절 / research/main_ui/14_PAGE_KIT.md: 메인 창의 모든 페이지는 틀(대시보드·목록+상세·설정)로만 조립합니다.
---   예전 창(KQGRecommendFrame 등)은 그대로 남습니다: 코어가 없거나 0.5.0보다 오래되었거나, 예전 창 스위치를 켜면 예전처럼 따로 뜹니다.
+--   예전 창(KQGQuestSearchFrame 등)은 그대로 남습니다: 코어가 없거나 0.5.0보다 오래되었거나, 예전 창 스위치를 켜면 예전처럼 따로 뜹니다.
+--   (0.92.0) 파티, (0.93.0) 추천은 예전 창을 없앴고 이 페이지만 있습니다.
 --   여는 함수(명령·≡ 메뉴·단추)는 감싸서, 메인 창을 쓰는 동안에는 메인 창의 그 페이지를 열고 닫습니다.
 --   이 파일이 맡은 페이지는 MainPages.lua E.NATIVE에 적혀 있고, 그 페이지는 EmbedWindow(옛 창 띄우기)로 등록하지 않습니다.
 local K = KQG
@@ -58,9 +59,12 @@ KP.Route = Route
 
 
 ---------------------------------------------------------------------------
--- 모험 › 추천 (목록+상세형)
---   도구줄: 분류 알약(남은 개수) · 목록 카드 머리 [완료 보기] · 목록 = 추천 항목(분류·보상 / 추천 레벨 / 상태 알약)
---   상세: 제목·분류·시작 지역, 값 표(상태·레벨·보상·꼬리표), 이유·주의, 단계 목록(누르면 그 단계 길 안내), [지금 단계 길 안내]
+-- 모험 › 추천 (목록+상세형) — (0.93.0) 엔진 등급·이유 (RecommendEngine.lua, research/recommended_quest/ 승인 D-1~D-7)
+--   도구줄: 등급 알약(전체/최우선/추천/조건부/향후/제외, 있을 때만 검증 대기·완료)
+--   목록: 제목 / 첫 이유 한 줄 / 추천 레벨 / 등급 알약. 정렬 = 등급 → 가치 → 진행 중 → 가까운 곳 → 레벨 여유 → 자료 순서
+--   상세: 등급·상태 알약, 값 표(상태·레벨·보상 "지금 N칸 → M칸"·꼬리표), 이유·조건·주의, 단계 목록(누르면 그 단계 길 안내),
+--         [길 안내] [관심 없음]/[다시 추천]
+--   (0.93.0) 예전 추천 창(KQGRecommendFrame)은 없앴습니다. 여는 함수는 KP.OpenRecommend로 이 페이지를 엽니다.
 ---------------------------------------------------------------------------
 local function Strip(t) return (tostring(t or ""):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")) end
 
@@ -80,13 +84,36 @@ local function QState(st)
   if st == "none" then return "미수락", T.muted end
   return "확인 불가", T.muted
 end
-KP.RecState, KP.QState = RecState, QState
+-- 등급 알약 색
+local function GradeColor(g)
+  local T = Skin().T
+  if g == "top" then return T.accent end
+  if g == "rec" then return T.info end
+  if g == "cond" then return T.warning end
+  if g == "later" then return T.text2 end
+  if g == "done" then return T.success end
+  return T.muted
+end
+-- 엔진 상태 알약 색
+local function StatusColor(st)
+  local T = Skin().T
+  if st == "complete" then return T.gold end
+  if st == "accepted" then return T.info end
+  if st == "ok" then return T.success end
+  if st == "done" or st == "owned" then return T.success end
+  if st == "unknown" then return T.muted end
+  return T.warning
+end
+KP.RecState, KP.QState, KP.GradeColor = RecState, QState, GradeColor
+
+-- 알약 순서. 검증 대기·완료는 개수가 있을 때만
+KP.REC_PILLS = { "all", "top", "rec", "cond", "later", "skip", "wait", "done" }
 
 local function RecBuild(parent, pg)
   local Kt = Kit()
   local P = Kt.ListDetail(parent, {
     toolbar = true, listTitle = "추천 퀘스트", detailTitle = "자세히", ratio = 0.5,
-    list = { twoLine = true, rightW = 54, empty = "이 분류에 지금 캐릭터가 할 수 있는 추천 퀘스트가 없습니다.",
+    list = { twoLine = true, rightW = 54, empty = "이 등급에 지금 캐릭터가 할 추천 퀘스트가 없습니다.",
       onSelect = function(it)
         local r = K.RecAPI.DB()
         if r then r.sel = it.key end
@@ -94,105 +121,140 @@ local function RecBuild(parent, pg)
       end },
   })
   pg.P = P
-  pg.doneBtn = P.listCard:AddHeadButton("완료 보기", "secondary", 84, function()
-    local r = K.RecAPI.DB()
-    if r then r.showDone = not r.showDone end
-    KP.RecRefresh(pg)
-  end)
+end
+
+-- 보상 한 줄: "이름 16칸 (지금 가장 작은 가방 6칸 → 16칸)"
+local function RewardLine(R, RE, rr, ev)
+  local slots = RE and RE.Slots and RE.Slots(rr) or (rr.slots or (R.Items()[rr.item] and R.Items()[rr.item][2]))
+  local t = R.ItemName(rr.item) .. ((slots and slots > 0) and (" " .. slots .. "칸") or "")
+  local bag = ev and ev.bag
+  if bag and bag.r == rr and bag.base ~= nil then
+    t = t .. string.format(" (지금 %d칸 → %d칸)", bag.base, bag.slots)
+  end
+  if rr.choice then t = t .. " (고르는 보상)" end
+  if R.HasItem(rr.item) then t = t .. " · 보유 중" end
+  return t
 end
 
 function KP.RecRefresh(pg, keepOff)
-  local R = K.RecAPI
-  if not (R and R.Ready()) then
-    pg.P.list:SetEmpty("추천 퀘스트 자료(RecommendData.lua)를 읽지 못했습니다.")
+  local R, RE = K.RecAPI, K.RecEngine
+  if not (R and R.Ready() and RE) then
+    pg.P.list:SetEmpty("추천 퀘스트 자료(RecommendData.lua·RecommendEngine.lua)를 읽지 못했습니다. 게임을 완전히 다시 시작해 주세요.")
     pg.P.list:SetItems({})
+    pg.P.detail:ShowItem({ empty = "추천 자료가 없습니다." })
     return
   end
   if K.ReadLog then pcall(K.ReadLog) end
-  local r = R.DB() or { tab = "all", showDone = false }
-  -- 분류 알약 (남은 개수)
+  local r = R.DB() or {}
+  local cur = r.grade
+  local okAll, all = pcall(RE.All)
+  if not okAll or type(all) ~= "table" then all = {} end
+  local c = RE.Counts(all)
+  c.all = c.top + c.rec + c.cond + c.later + c.skip + c.wait
+  local valid = false
+  for _, k in ipairs(KP.REC_PILLS) do if k == cur then valid = true end end
+  if not valid then cur = "all" end
+  -- 등급 알약 (개수)
   local pills = {}
-  local all, done = R.CountTab("all")
-  pills[1] = { "all", "전체 " .. (all - done) }
-  for _, c in ipairs(R.Cats()) do
-    local a2, d2 = R.CountTab(c[1])
-    if a2 > 0 then pills[#pills + 1] = { c[1], c[2] .. " " .. (a2 - d2) } end
+  for _, k in ipairs(KP.REC_PILLS) do
+    if (k ~= "wait" and k ~= "done") or (c[k] or 0) > 0 or k == cur then
+      pills[#pills + 1] = { k, (k == "all" and "전체" or RE.NAME[k]) .. " " .. (c[k] or 0) }
+    end
   end
-  pg.P.toolbar:SetPills(pills, r.tab, function(key)
+  pg.P.toolbar:SetPills(pills, cur, function(key)
     local rr = R.DB()
-    if rr then rr.tab = key end
+    if rr then rr.grade = key end
     KP.RecRefresh(pg)
   end)
-  pg.doneBtn:SetLabel(r.showDone and "완료 숨기기" or "완료 보기")
   -- 목록
-  local list = R.BuildList(r.tab, r.showDone)
-  local items, selE = {}, nil
-  for _, e in ipairs(list) do
-    local st = R.EntryState(e)
-    local _, recL = R.EntryLevels(e)
-    local rw = R.RewardShort(e)
-    local label, col = RecState(st)
-    items[#items + 1] = { key = e.key, title = R.EntryTitle(e), sub = (R.CatName[e.cat] or "") .. (rw ~= "" and (" · " .. rw) or ""),
-      right = (recL and recL > 0) and ("Lv " .. recL) or nil, pill = { label, col }, dim = st == "done" or st == "owned" }
-    if e.key == r.sel then selE = e end
+  local items, selV, shown = {}, nil, {}
+  for _, ev in ipairs(all) do
+    local hit = (cur == "all" and ev.grade ~= "done") or ev.grade == cur
+    if hit then
+      shown[#shown + 1] = ev
+      local e = ev.e
+      local _, recL = R.EntryLevels(e)
+      local reason = RE.FirstReason(ev)
+      if reason == "" then reason = (R.CatName[e.cat] or "") end
+      items[#items + 1] = { key = e.key, title = R.EntryTitle(e), sub = reason,
+        right = (recL and recL > 0) and ("Lv " .. recL) or nil, pill = { RE.NAME[ev.grade] or "", GradeColor(ev.grade) },
+        dim = ev.grade == "done" or ev.grade == "skip" or ev.grade == "wait" }
+      if e.key == r.sel then selV = ev end
+    end
   end
-  if not selE then selE = list[1] end
-  pg.P.list.sel = selE and selE.key
+  if not selV then selV = shown[1] end
+  pg.P.list.sel = selV and selV.e.key
   pg.P.list:SetItems(items, keepOff)
   pg.count = #items
   -- 상세
-  if not selE then
-    pg.P.detail:ShowItem({ empty = "왼쪽에서 추천 퀘스트를 고르면 보상·단계·길 안내가 여기에 나옵니다." })
+  if not selV then
+    pg.P.detail:ShowItem({ empty = "왼쪽에서 추천 퀘스트를 고르면 추천 이유·보상·단계·길 안내가 여기에 나옵니다." })
     return
   end
-  local e = selE
-  local st, dn, total, cur = R.EntryState(e)
+  local ev, e = selV, selV.e
+  local st, dn, total, curIdx = R.EntryState(e)
   local minL, recL = R.EntryLevels(e)
-  local label, col = RecState(st)
   local first = R.Quests()[R.StepPick(e.steps[1])[1] or 0]
   local zone = first and R.ZoneText(first[6])
-  local rewards = {}
-  for _, rr in ipairs(R.MyRewards(e)) do
-    local slots = rr.slots or (R.Items()[rr.item] and R.Items()[rr.item][2])
-    rewards[#rewards + 1] = R.ItemName(rr.item) .. ((slots and slots > 0) and (" " .. slots .. "칸") or "")
-      .. (rr.choice and " (고르는 보상)" or "") .. (R.HasItem(rr.item) and " · 보유 중" or "")
-  end
   local T = Skin().T
+  local stText = RE.STATUS_TEXT[ev.status or st] or (RecState(st))
   local kv = {
-    { "상태", label .. (total > 1 and string.format(" (%d / %d 단계)", dn, total) or ""), col },
+    { "상태", stText .. (total > 1 and string.format(" (%d / %d 단계)", dn, total) or ""), StatusColor(ev.status or st) },
     { "레벨", string.format("추천 %s · 수락 %s", (recL and recL > 0) and recL or "-", (minL and minL > 0) and minL or "-") },
   }
+  local rewards = {}
+  for _, rr in ipairs(R.MyRewards(e)) do rewards[#rewards + 1] = RewardLine(R, RE, rr, ev) end
   if #rewards > 0 then kv[#kv + 1] = { "보상", table.concat(rewards, ", "), T.gold } end
   local tags = Strip(R.TagText(e))
   if tags ~= "" then kv[#kv + 1] = { "꼬리표", tags } end
-  local text = e.why or ""
-  if e.note then text = text .. (text ~= "" and "\n" or "") .. "주의: " .. e.note end
+  local lines = {}
+  for _, t in ipairs(ev.reasons or {}) do lines[#lines + 1] = "• " .. t end
+  for _, t in ipairs(ev.cond or {}) do lines[#lines + 1] = "조건: " .. t end
+  if ev.slotNote then lines[#lines + 1] = "참고: " .. ev.slotNote end
+  if ev.grade == "wait" then lines[#lines + 1] = "검증 대기: 게임에서 보상·연계를 확인하기 전이라 안내하지 않습니다." end
+  if e.note then lines[#lines + 1] = "주의: " .. e.note end
   local steps = {}
   local curId
   for _, ln in ipairs(R.StepLines(e)) do
     local ql, qc = QState(ln.state)
-    local now = ln.n == cur and st ~= "done"
+    local now = ln.n == curIdx and st ~= "done"
     if now then curId = ln.id end
     steps[#steps + 1] = { key = ln.id, title = ln.text .. (now and "  ◀ 지금" or ""), sub = ln.sub, pill = { ql, qc }, dim = ln.state == "done" }
   end
-  local buttons
-  if st ~= "done" and st ~= "owned" and curId then
-    buttons = { { "지금 단계 길 안내", "primary", function() R.GuideTo(curId) end, 140 } }
+  local buttons = {}
+  if st ~= "done" and st ~= "owned" and curId and ev.grade ~= "wait" then
+    buttons[#buttons + 1] = { "길 안내", "primary", function() R.GuideTo(curId) end, 100 }
+  end
+  if ev.grade ~= "done" then
+    if ev.ignored then
+      buttons[#buttons + 1] = { "다시 추천", "secondary", function() RE.SetIgnore(e.key, false) KP.RecRefresh(pg, true) end, 100 }
+    else
+      buttons[#buttons + 1] = { "관심 없음", "secondary", function() RE.SetIgnore(e.key, true) KP.RecRefresh(pg, true) end, 100 }
+    end
   end
   pg.P.detail:ShowItem({
     title = R.EntryTitle(e), sub = (R.CatName[e.cat] or "") .. (zone and (" · 시작 지역 " .. zone) or ""),
-    kv = kv, text = text ~= "" and text or nil,
+    badges = { { RE.NAME[ev.grade] or "", GradeColor(ev.grade) }, { stText, StatusColor(ev.status or st) } },
+    kv = kv, text = #lines > 0 and table.concat(lines, "\n") or nil,
     listTitle = total > 1 and string.format("단계 %d개 · 줄을 누르면 그 단계로 길 안내", total) or "퀘스트 · 줄을 누르면 길 안내",
     list = steps, listSel = curId, onPick = function(it) R.GuideTo(it.key) end,
-    buttons = buttons,
+    buttons = #buttons > 0 and buttons or nil,
   })
+end
+
+-- (0.93.0) 길잡이 [추천 퀘스트 관리] 단추·≡ 메뉴·/kqg 추천: 메인 창 모험 › 추천을 열고, 이미 그 화면이면 닫음
+function KP.OpenRecommend()
+  local a = Core()
+  if not (KP.registered and type(a) == "table" and type(a.OpenMain) == "function" and type(a.MainState) == "function") then return false end
+  local shown, c, i = a.MainState()
+  if shown and c == "adventure" and i == "recommend" then a.CloseMain() else Dirty("adventure", "recommend") a.OpenMain("adventure", "recommend") end
+  return true
 end
 
 KP.PAGES.recommend = {
   cat = "adventure", id = "recommend", title = "추천", order = 30,
   build = RecBuild, refresh = function(pg) KP.RecRefresh(pg, true) end,
-  route = function() Route(K, "RecommendToggle", "adventure", "recommend") end,
-  events = { "QUEST_LOG_UPDATE", "QUEST_TURNED_IN", "QUEST_ACCEPTED", "QUEST_REMOVED", "BAG_UPDATE_DELAYED" },
+  events = { "QUEST_LOG_UPDATE", "QUEST_TURNED_IN", "QUEST_ACCEPTED", "QUEST_REMOVED", "BAG_UPDATE_DELAYED", "PLAYER_LEVEL_UP", "ZONE_CHANGED_NEW_AREA" },
 }
 
 ---------------------------------------------------------------------------

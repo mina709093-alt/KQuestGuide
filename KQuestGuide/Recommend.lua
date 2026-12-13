@@ -1,5 +1,5 @@
--- 추천 퀘스트 관리 (0.30.0): 레벨링에 꼭 필요하지는 않지만 오래 도움이 되는 퀘스트를 모아 보여 주는 창 KQGRecommendFrame
---   * 목록은 RecommendData.lua(직접 고른 표)만 씁니다. 데이터만 추가하면 창에 나옵니다.
+-- 추천 퀘스트 판정 (0.30.0, 0.93.0 개편): 레벨링에 꼭 필요하지는 않지만 오래 도움이 되는 퀘스트의 기본 판정
+--   * 목록은 RecommendData.lua(직접 고른 표)만 씁니다.
 --   * 받을 수 있는지: 각 단계의 퀘스트 종족·직업 조건(QuestieDB 사실값, D.quests)으로 판정합니다.
 --     한 단계라도 내가 받을 수 있는 퀘스트가 없으면 그 항목은 보이지 않습니다(진영 전용 퀘스트가 자동으로 빠짐).
 --     보상을 쓸 수 있는 직업 제한(classes, 예: 사냥꾼 화살통)도 봅니다.
@@ -8,7 +8,9 @@
 --     반복 퀘스트(완료 기록이 남지 않음)는 보상 아이템을 가지고 있으면 "보유"로 표시합니다.
 --   * 이름·NPC·위치: KQuestGuide 자료(한글) → 게임이 아는 제목 → 설치된 Questie 자료(읽기만, "(Questie)" 표시) 순서.
 --   * 길 안내: 진행 중이면 KQG.RouteQuest(목표·제출), 아직 안 받았으면 시작 NPC·물건으로 KQG.SetForced(kind "accept").
--- 명령: /kqg 추천 (창 열기/닫기). 저장: KQGDB.recommend = { tab, showDone, sel, pos }
+--   * (0.93.0) 등급·이유·알림은 RecommendEngine.lua(KQG.RecEngine), 화면은 메인 창 모험 › 추천(KitPages.lua). 예전 창은 없앰.
+-- 명령: /kqg 추천 (페이지 열기/닫기), /kqg 추천 진단, /kqg 추천 알림.
+-- 저장: KQGDB.recommend = { grade, sel, notify, byChar }
 local KQG = KQG
 if not KQG then return end
 
@@ -20,8 +22,7 @@ local function db()
   if type(d) ~= "table" then return nil end
   if type(d.recommend) ~= "table" then d.recommend = {} end
   local r = d.recommend
-  if r.tab == nil then r.tab = "all" end
-  if r.showDone == nil then r.showDone = false end
+  if r.grade == nil then r.grade = "all" end
   return r
 end
 
@@ -354,30 +355,13 @@ local function GuideTo(id)
 end
 
 ---------------------------------------------------------------------------
--- 창
+-- 표시용 글 (모험 › 추천 페이지·비서가 씀)
 ---------------------------------------------------------------------------
-local FONT = "Interface\\AddOns\\KQuestGuide\\fonts\\MaruBuri-Regular.ttf"
-local FONT_B = "Interface\\AddOns\\KQuestGuide\\fonts\\MaruBuri-Bold.ttf"
 local C_TEXT = { 0.949, 0.933, 0.902 }
 local C_MUTED = { 0.55, 0.51, 0.45 }
-local C_ACCENT = { 0.72, 0.70, 0.66 }
-local C_SEL = { 0.26, 0.25, 0.24 }
-local C_BG = { 0.078, 0.078, 0.090 }
 local C_DONE = { 0.24, 0.50, 0.30 }
 local C_GOLD = { 1.0, 0.82, 0.0 }
-local W, H, LEFT_W, ROW_H, LROWS, SROW_H = 820, 560, 360, 36, 12, 20
-local SRC_LINE = "목록: 직접 고름 · 조건·연계: QuestieDB · 가방 칸 수: 게임 테이블 · 위치: KQuestGuide 자료, 없으면 Questie"
-
-local function SetF(fs, size, bold)
-  if not pcall(fs.SetFont, fs, bold and FONT_B or FONT, size or 12, "") then fs:SetFontObject(GameFontHighlight) end
-  return fs
-end
-local function Solid(tex, r, g, b, a)
-  if tex.SetColorTexture then tex:SetColorTexture(r, g, b, a or 1)
-  else tex:SetTexture("Interface\\Buttons\\WHITE8X8") tex:SetVertexColor(r, g, b, a or 1) end
-end
 local function Hex(c) return string.format("|cff%02x%02x%02x", math.floor(c[1] * 255), math.floor(c[2] * 255), math.floor(c[3] * 255)) end
-local function Shown(obj, on) if on then obj:Show() else obj:Hide() end end
 
 local STATE_TEXT = {
   done = Hex(C_DONE) .. "완료|r",
@@ -435,58 +419,7 @@ local function EntryLevels(e)
   return minL, recL
 end
 
-local win, list, sel, offL, offS = nil, {}, nil, 0, 0
-local stepRows = {}
-local RenderRight
-
-local function SelEntry()
-  for _, e in ipairs(list) do if e.key == sel then return e end end
-  return list[1]
-end
-
-local function RenderLeft()
-  local r = db() or { tab = "all", showDone = false }
-  list = BuildList(r.tab, r.showDone)
-  local level = UnitLevel("player") or 1
-  local maxOff = math.max(0, #list - LROWS)
-  if offL > maxOff then offL = maxOff end
-  if offL < 0 then offL = 0 end
-  for i = 1, LROWS do
-    local row = win.left[i]
-    local e = list[i + offL]
-    row.e = e
-    if e then
-      local st = EntryState(e)
-      row.state:SetText(STATE_TEXT[st] or "")
-      row.name:SetText(EntryTitle(e))
-      local minL, recL = EntryLevels(e)
-      row.lv:SetText(recL and recL > 0 and ("Lv " .. recL) or "")
-      if minL and level < minL then row.lv:SetTextColor(C_MUTED[1], C_MUTED[2], C_MUTED[3])
-      else row.lv:SetTextColor(C_GOLD[1], C_GOLD[2], C_GOLD[3]) end
-      local sub = (CAT_NAME[e.cat] or "")
-      local rw = RewardShort(e)
-      if rw ~= "" then sub = sub .. " · " .. rw end
-      row.sub:SetText(Hex(C_MUTED) .. sub .. "|r")
-      row.tags:SetText(TagText(e))
-      if st == "done" or st == "owned" then row.name:SetTextColor(0.55, 0.55, 0.55)
-      else row.name:SetTextColor(C_TEXT[1], C_TEXT[2], C_TEXT[3]) end
-      if e.key == sel then Solid(row.bg, C_SEL[1], C_SEL[2], C_SEL[3], 1) else Solid(row.bg, 0, 0, 0, 0) end
-      row:Show()
-    else
-      row:Hide()
-    end
-  end
-  win.empty:SetText(#list == 0 and "이 분류에 지금 캐릭터가 할 수 있는 추천 퀘스트가 없습니다." or "")
-  for _, b in ipairs(win.tabs) do
-    local all, done = CountTab(b.cat)
-    b.label:SetText(b.title .. " " .. (all - done))
-    if b.cat == r.tab then Solid(b.bg, C_SEL[1], C_SEL[2], C_SEL[3], 1) else Solid(b.bg, 0.13, 0.13, 0.145, 1) end
-  end
-  win.bDone.label:SetText(r.showDone and "완료 숨기기" or "완료 보기")
-  win.more:SetText(#list > LROWS and string.format("%d~%d / %d (마우스 휠)", offL + 1, math.min(#list, offL + LROWS), #list) or "")
-end
-
--- 상세의 단계 줄 목록: { id, n, state, text, alt }
+-- 상세의 단계 줄 목록: { id, n, state, text, sub, alt }
 local function StepLines(e)
   local out = {}
   for i, step in ipairs(e.steps) do
@@ -501,372 +434,77 @@ local function StepLines(e)
   return out
 end
 
-RenderRight = function()
-  local e = SelEntry()
-  Shown(win.detail, e ~= nil)
-  if not e then return end
-  local st, dn, total, cur = EntryState(e)
-  local minL, recL = EntryLevels(e)
-  win.dTitle:SetText(EntryTitle(e))
-  local info = { (CAT_NAME[e.cat] or "") }
-  if recL and recL > 0 then info[#info + 1] = "추천 Lv " .. recL end
-  if minL and minL > 0 then info[#info + 1] = "수락 Lv " .. minL end
-  local firstZone = D.quests[StepPick(e.steps[1])[1] or 0]
-  local z = firstZone and ZoneText(firstZone[6])
-  if z then info[#info + 1] = "시작 지역: " .. z end
-  info[#info + 1] = (STATE_TEXT[st] or "") .. (total > 1 and string.format(" (%d/%d 단계)", dn, total) or "")
-  win.dInfo:SetText(table.concat(info, "  ·  "))
-  local tags = TagText(e)
-  win.dTags:SetText(tags ~= "" and tags or (Hex(C_MUTED) .. "꼬리표 없음|r"))
-  win.dWhy:SetText(e.why or "")
-  local rw = {}
-  for _, r in ipairs(MyRewards(e)) do
-    local s = r.slots or (D.items[r.item] and D.items[r.item][2])
-    local t = "• " .. ItemName(r.item) .. (s and s > 0 and (" " .. Hex(C_GOLD) .. s .. "칸|r") or "")
-    if r.choice then t = t .. Hex(C_MUTED) .. " (고르는 보상)|r" end
-    if r.check then t = t .. " |cffff6060(Questie 연결 없음, 게임 확인 필요)|r" end
-    local have = HasItem(r.item)
-    if have then t = t .. " " .. Hex(C_DONE) .. "보유 중|r" end
-    rw[#rw + 1] = t
+---------------------------------------------------------------------------
+-- 여는 함수·명령
+--   (0.93.0) 예전 추천 창 KQGRecommendFrame은 없앴습니다(승인 D-6). 길잡이 [추천 퀘스트 관리] 단추·≡ 메뉴·/kqg 추천은
+--   메인 창 모험 › 추천 페이지(KitPages.lua)를 열고, 이미 그 화면이면 닫습니다.
+---------------------------------------------------------------------------
+KQG.RecommendToggle = function()
+  local KP = KQG.KitPages
+  if KP and KP.OpenRecommend and KP.OpenRecommend() then return end
+  Print("추천 퀘스트 화면은 아제로스 비서 메인 창(/비서)에서 엽니다. AzerothCompanion을 설치하거나 업데이트해 주세요.")
+end
+
+-- /kqg 추천 [진단|알림]
+KQG.RecommendCommand = function(rest)
+  rest = tostring(rest or ""):gsub("^%s+", ""):gsub("%s+$", "")
+  local RE = KQG.RecEngine
+  if rest ~= "" and RE and RE.Command then
+    local ok, done = pcall(RE.Command, rest)
+    if ok and done then return end
+    if not ok then Print("추천 퀘스트 명령 오류: " .. tostring(done)) return end
+    Print("/kqg 추천 · /kqg 추천 진단 · /kqg 추천 알림 (알림 켜기/끄기)")
+    return
   end
-  win.dRew:SetText(#rw > 0 and ("보상\n" .. table.concat(rw, "\n")) or "")
-  win.dNote:SetText(e.note and (Hex(C_MUTED) .. "주의: " .. e.note .. "|r") or "")
-  -- 단계 목록 위치: 위 글 높이에 맞춰 내려 놓음
-  local y = -8
-  local function place(fs, gap)
-    fs:ClearAllPoints()
-    fs:SetPoint("TOPLEFT", win.detail, "TOPLEFT", 0, y)
-    local h = (fs:GetText() and fs:GetText() ~= "") and (fs:GetStringHeight() or 14) or 0
-    if h < 1 and fs:GetText() and fs:GetText() ~= "" then h = 14 end
-    if h > 0 then y = y - h - (gap or 6) end
-  end
-  place(win.dTitle, 6) place(win.dInfo, 4) place(win.dTags, 8) place(win.dWhy, 8) place(win.dRew, 8) place(win.dNote, 10)
-  win.dStepHead:ClearAllPoints()
-  win.dStepHead:SetPoint("TOPLEFT", win.detail, "TOPLEFT", 0, y)
-  win.dStepHead:SetText(total > 1 and string.format("단계 (%d개, 줄을 누르면 그 단계로 길 안내)", total) or "퀘스트 (줄을 누르면 길 안내)")
-  y = y - 18
-  local lines = StepLines(e)
-  local room = math.max(1, math.floor((H - 76 + y - 40) / (SROW_H * 2)))
-  local maxOff = math.max(0, #lines - room)
-  if offS > maxOff then offS = maxOff end
-  if offS < 0 then offS = 0 end
-  for i, row in ipairs(stepRows) do
-    local ln = lines[i + offS]
-    row.ln = ln
-    if ln and i <= room then
-      row:ClearAllPoints()
-      row:SetPoint("TOPLEFT", win.detail, "TOPLEFT", -4, y - (i - 1) * SROW_H * 2)
-      row.text:SetText(ln.text .. (ln.n == cur and st ~= "done" and (" " .. Hex(C_ACCENT) .. "◀ 지금|r") or ""))
-      row.sub:SetText(Hex(C_MUTED) .. ln.sub .. "|r")
-      row.badge:SetText(QSTATE_TEXT[ln.state] or "")
-      if ln.state == "done" then row.text:SetTextColor(0.55, 0.55, 0.55) else row.text:SetTextColor(C_TEXT[1], C_TEXT[2], C_TEXT[3]) end
-      row:Show()
-    else
-      row:Hide()
-    end
-  end
-  win.dMore:SetText(#lines > room and string.format("%d~%d / %d단계 (마우스 휠)", offS + 1, math.min(#lines, offS + room), #lines) or "")
-  win.curId = (lines[cur] and lines[cur].id) or nil
-  Shown(win.bGo, st ~= "done" and st ~= "owned" and win.curId ~= nil)
+  KQG.RecommendToggle()
 end
 
-local function Refresh()
-  if not win or not win:IsShown() then return end
-  if KQG.ReadLog then pcall(KQG.ReadLog) end
-  RenderLeft()
-  local found = false
-  for _, e in ipairs(list) do if e.key == sel then found = true end end
-  if not found then sel = list[1] and list[1].key or nil offS = 0 end
-  RenderRight()
-end
-
-local function Select(key)
-  sel = key
-  offS = 0
-  local r = db()
-  if r then r.sel = key end
-  RenderLeft()
-  RenderRight()
-end
-
-local function SetTab(cat)
-  local r = db()
-  if r then r.tab = cat end
-  offL = 0
-  Refresh()
-end
-
-local function Btn(parent, text, w, fn)
-  local b = CreateFrame("Button", nil, parent)
-  b:SetSize(w, 22)
-  b.bg = b:CreateTexture(nil, "BACKGROUND")
-  b.bg:SetAllPoints()
-  Solid(b.bg, 0.13, 0.13, 0.145, 1)
-  b.label = SetF(b:CreateFontString(nil, "OVERLAY"), 11)
-  b.label:SetPoint("CENTER")
-  b.label:SetTextColor(C_TEXT[1], C_TEXT[2], C_TEXT[3])
-  b.label:SetText(text)
-  b:SetScript("OnClick", fn)
-  return b
-end
-
-local function SavePos()
-  local r = db()
-  if not r or not win then return end
-  local x, y = win:GetCenter()
-  local ux, uy = UIParent:GetCenter()
-  if x and y and ux and uy then r.pos = { x - ux, y - uy } end
-end
-
-local function Build()
-  win = CreateFrame("Frame", "KQGRecommendFrame", UIParent, BackdropTemplateMixin and "BackdropTemplate" or nil)
-  win:SetSize(W, H)
-  local r = db()
-  if r and type(r.pos) == "table" and type(r.pos[1]) == "number" then win:SetPoint("CENTER", UIParent, "CENTER", r.pos[1], r.pos[2])
-  else win:SetPoint("CENTER", 80, 0) end
-  win.bg = win:CreateTexture(nil, "BACKGROUND")
-  win.bg:SetAllPoints()
-  Solid(win.bg, C_BG[1], C_BG[2], C_BG[3], 0.96)
-  local top = win:CreateTexture(nil, "BORDER")
-  top:SetPoint("TOPLEFT") top:SetPoint("TOPRIGHT") top:SetHeight(2)
-  Solid(top, C_ACCENT[1], C_ACCENT[2], C_ACCENT[3], 1)
-  if KQG.Skin then KQG.Skin.TopLine(win, top, 2, 0) end
-  local split = win:CreateTexture(nil, "BORDER")
-  split:SetPoint("TOPLEFT", LEFT_W, -66) split:SetPoint("BOTTOMLEFT", LEFT_W, 28) split:SetWidth(1)
-  Solid(split, 1, 1, 1, 0.08)
-  win:SetMovable(true) win:EnableMouse(true) win:RegisterForDrag("LeftButton")
-  win:SetScript("OnDragStart", win.StartMoving)
-  win:SetScript("OnDragStop", function() win:StopMovingOrSizing() SavePos() end)
-  win:SetFrameStrata("DIALOG") win:SetClampedToScreen(true)
-  tinsert(UISpecialFrames, "KQGRecommendFrame")
-
-  local title = SetF(win:CreateFontString(nil, "OVERLAY"), 15, true)
-  title:SetPoint("TOPLEFT", 14, -12)
-  title:SetTextColor(C_TEXT[1], C_TEXT[2], C_TEXT[3])
-  title:SetText("추천 퀘스트 관리")
-  local hint = SetF(win:CreateFontString(nil, "OVERLAY"), 10)
-  hint:SetPoint("LEFT", title, "RIGHT", 10, -1)
-  hint:SetTextColor(C_MUTED[1], C_MUTED[2], C_MUTED[3])
-  hint:SetText("레벨링 필수는 아니지만 오래 도움이 되는 퀘스트 · 지금 캐릭터가 할 수 있는 것만")
-  local close = CreateFrame("Button", nil, win)
-  close:SetSize(20, 20)
-  close:SetPoint("TOPRIGHT", -8, -10)
-  close.t = SetF(close:CreateFontString(nil, "OVERLAY"), 15, true)
-  close.t:SetPoint("CENTER")
-  close.t:SetText("X")
-  close.t:SetTextColor(C_MUTED[1], C_MUTED[2], C_MUTED[3])
-  close:SetScript("OnEnter", function() close.t:SetTextColor(C_TEXT[1], C_TEXT[2], C_TEXT[3]) end)
-  close:SetScript("OnLeave", function() close.t:SetTextColor(C_MUTED[1], C_MUTED[2], C_MUTED[3]) end)
-  close:SetScript("OnClick", function() win:Hide() end)
-
-  -- 분류 탭
-  win.tabs = {}
-  local x = 14
-  for _, c in ipairs(D.cats) do
-    local cat = c[1]
-    local b = Btn(win, c[2], 78, function() SetTab(cat) end)
-    b.cat, b.title = cat, c[2]
-    b:SetPoint("TOPLEFT", x, -38)
-    x = x + 82
-    win.tabs[#win.tabs + 1] = b
-  end
-  win.bDone = Btn(win, "완료 보기", 90, function()
-    local rr = db()
-    if rr then rr.showDone = not rr.showDone end
-    Refresh()
-  end)
-  win.bDone:SetPoint("TOPRIGHT", -14, -38)
-
-  -- 왼쪽 목록
-  win.left = {}
-  for i = 1, LROWS do
-    local row = CreateFrame("Button", nil, win)
-    row:SetSize(LEFT_W - 12, ROW_H - 2)
-    row:SetPoint("TOPLEFT", 6, -68 - (i - 1) * ROW_H)
-    row.bg = row:CreateTexture(nil, "BACKGROUND")
-    row.bg:SetAllPoints()
-    row.state = SetF(row:CreateFontString(nil, "OVERLAY"), 11, true)
-    row.state:SetPoint("TOPLEFT", 6, -3)
-    row.state:SetWidth(58)
-    row.state:SetJustifyH("LEFT")
-    row.name = SetF(row:CreateFontString(nil, "OVERLAY"), 12)
-    row.name:SetPoint("TOPLEFT", 66, -3)
-    row.name:SetPoint("RIGHT", row, "RIGHT", -52, 0)
-    row.name:SetJustifyH("LEFT")
-    row.name:SetWordWrap(false)
-    row.lv = SetF(row:CreateFontString(nil, "OVERLAY"), 11)
-    row.lv:SetPoint("TOPRIGHT", -6, -3)
-    row.sub = SetF(row:CreateFontString(nil, "OVERLAY"), 10)
-    row.sub:SetPoint("BOTTOMLEFT", 66, 3)
-    row.sub:SetJustifyH("LEFT")
-    row.sub:SetWordWrap(false)
-    row.tags = SetF(row:CreateFontString(nil, "OVERLAY"), 10, true)
-    row.tags:SetPoint("BOTTOMRIGHT", -6, 3)
-    row.tags:SetJustifyH("RIGHT")
-    row.tags:SetWordWrap(false)
-    row.sub:SetPoint("RIGHT", row.tags, "LEFT", -6, 0)
-    row:EnableMouseWheel(true)
-    row:SetScript("OnMouseWheel", function(_, dlt) offL = offL - dlt * 3 RenderLeft() end)
-    row:SetScript("OnClick", function(self) if self.e then Select(self.e.key) end end)
-    row:SetScript("OnEnter", function(self) if self.e and self.e.key ~= sel then Solid(self.bg, 1, 1, 1, 0.05) end end)
-    row:SetScript("OnLeave", function(self) if self.e and self.e.key ~= sel then Solid(self.bg, 0, 0, 0, 0) end end)
-    win.left[i] = row
-  end
-  win.empty = SetF(win:CreateFontString(nil, "OVERLAY"), 11)
-  win.empty:SetPoint("TOPLEFT", 14, -80)
-  win.empty:SetWidth(LEFT_W - 28)
-  win.empty:SetJustifyH("LEFT")
-  win.empty:SetTextColor(C_MUTED[1], C_MUTED[2], C_MUTED[3])
-  win.more = SetF(win:CreateFontString(nil, "OVERLAY"), 10)
-  win.more:SetPoint("BOTTOMLEFT", 14, 32)
-  win.more:SetTextColor(C_MUTED[1], C_MUTED[2], C_MUTED[3])
-
-  -- 오른쪽 상세
-  local RW = W - LEFT_W - 28
-  win.detail = CreateFrame("Frame", nil, win)
-  win.detail:SetPoint("TOPLEFT", LEFT_W + 14, -66)
-  win.detail:SetSize(RW, H - 66 - 30)
-  local function Txt(size, bold, color)
-    local fs = SetF(win.detail:CreateFontString(nil, "OVERLAY"), size, bold)
-    fs:SetWidth(RW)
-    fs:SetJustifyH("LEFT")
-    fs:SetJustifyV("TOP")
-    fs:SetTextColor(color[1], color[2], color[3])
-    return fs
-  end
-  win.dTitle = Txt(14, true, C_GOLD)
-  win.dInfo = Txt(11, false, C_TEXT)
-  win.dTags = Txt(11, true, C_TEXT)
-  win.dWhy = Txt(12, false, C_TEXT)
-  win.dRew = Txt(11, false, C_TEXT)
-  win.dNote = Txt(11, false, C_MUTED)
-  win.dStepHead = Txt(11, true, C_ACCENT)
-  for i = 1, 16 do
-    local row = CreateFrame("Button", nil, win.detail)
-    row:SetSize(RW + 4, SROW_H * 2 - 2)
-    row.hl = row:CreateTexture(nil, "BACKGROUND")
-    row.hl:SetAllPoints()
-    Solid(row.hl, 1, 1, 1, 0.05)
-    row.hl:Hide()
-    row.text = SetF(row:CreateFontString(nil, "OVERLAY"), 12)
-    row.text:SetPoint("TOPLEFT", 4, -2)
-    row.text:SetPoint("RIGHT", row, "RIGHT", -70, 0)
-    row.text:SetJustifyH("LEFT")
-    row.text:SetWordWrap(false)
-    row.sub = SetF(row:CreateFontString(nil, "OVERLAY"), 10)
-    row.sub:SetPoint("BOTTOMLEFT", 18, 2)
-    row.sub:SetPoint("RIGHT", row, "RIGHT", -6, 0)
-    row.sub:SetJustifyH("LEFT")
-    row.sub:SetWordWrap(false)
-    row.badge = SetF(row:CreateFontString(nil, "OVERLAY"), 11, true)
-    row.badge:SetPoint("TOPRIGHT", -6, -2)
-    row:EnableMouseWheel(true)
-    row:SetScript("OnMouseWheel", function(_, dlt) offS = offS - dlt * 2 RenderRight() end)
-    row:SetScript("OnClick", function(self)
-      local ln = self.ln
-      if not ln then return end
-      if ln.state == "done" then Print("이미 끝낸 단계입니다: " .. (QTitle(ln.id))) return end
-      GuideTo(ln.id)
-    end)
-    row:SetScript("OnEnter", function(self)
-      self.hl:Show()
-      local ln = self.ln
-      if not ln then return end
-      local name, src = QTitle(ln.id)
-      GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-      GameTooltip:AddLine(name, 1, 1, 1)
-      local qi = D.quests[ln.id]
-      if qi then GameTooltip:AddLine(string.format("퀘스트 레벨 %s · 수락 레벨 %s", tostring(qi[2] or "?"), tostring(qi[3] or "?")), C_TEXT[1], C_TEXT[2], C_TEXT[3]) end
-      local s1, q1 = Spot(ln.id, "start")
-      GameTooltip:AddLine("시작: " .. SpotText(s1, q1), C_TEXT[1], C_TEXT[2], C_TEXT[3], true)
-      local s2, q2 = Spot(ln.id, "end")
-      GameTooltip:AddLine("완료: " .. SpotText(s2, q2), C_TEXT[1], C_TEXT[2], C_TEXT[3], true)
-      local goal, gq = GoalText(ln.id)
-      if goal then GameTooltip:AddLine("목표: " .. goal .. (gq and " (Questie)" or ""), C_MUTED[1], C_MUTED[2], C_MUTED[3], true) end
-      if ln.alt then GameTooltip:AddLine("진영·종족에 따라 같은 단계 퀘스트가 여러 개입니다. 지금 캐릭터 것을 보여 줍니다.", C_MUTED[1], C_MUTED[2], C_MUTED[3], true) end
-      if src ~= "kqg" and qi and qi[1] then GameTooltip:AddLine("영어 이름: " .. qi[1], C_MUTED[1], C_MUTED[2], C_MUTED[3], true) end
-      GameTooltip:AddLine("번호 " .. ln.id .. " · 정보 출처: " .. (src == "kqg" and "KQuestGuide 자료" or src == "game" and "게임" or "QuestieDB"), C_MUTED[1], C_MUTED[2], C_MUTED[3], true)
-      if ln.state ~= "done" then GameTooltip:AddLine("클릭: 이 단계로 길 안내", C_ACCENT[1], C_ACCENT[2], C_ACCENT[3]) end
-      GameTooltip:Show()
-    end)
-    row:SetScript("OnLeave", function(self) self.hl:Hide() GameTooltip:Hide() end)
-    stepRows[i] = row
-  end
-  win.dMore = SetF(win:CreateFontString(nil, "OVERLAY"), 10)
-  win.dMore:SetPoint("BOTTOMRIGHT", -120, 34)
-  win.dMore:SetTextColor(C_MUTED[1], C_MUTED[2], C_MUTED[3])
-  win.bGo = Btn(win, "지금 단계 길 안내", 110, function() if win.curId then GuideTo(win.curId) end end)
-  win.bGo:SetPoint("BOTTOMRIGHT", -14, 30)
-  Solid(win.bGo.bg, C_SEL[1], C_SEL[2], C_SEL[3], 1)
-  win.bGo.label:SetTextColor(1, 1, 1)
-  win.detail:EnableMouseWheel(true)
-  win.detail:SetScript("OnMouseWheel", function(_, dlt) offS = offS - dlt * 2 RenderRight() end)
-
-  local src = SetF(win:CreateFontString(nil, "OVERLAY"), 10)
-  src:SetPoint("BOTTOMLEFT", 14, 10)
-  src:SetTextColor(C_MUTED[1], C_MUTED[2], C_MUTED[3])
-  src:SetText(SRC_LINE)
-  win:SetScript("OnShow", function() Refresh() end)
-  win:Hide()
-end
-
-local function Toggle()
-  if not D or not D.list then Print("추천 퀘스트 자료(RecommendData.lua)를 읽지 못했습니다.") return end
-  if not win then Build() end
-  if win:IsShown() then win:Hide() return end
-  local r = db()
-  sel = sel or (r and r.sel)
-  win:Show()
-  Refresh()
-end
-KQG.RecommendToggle = function() local ok, err = pcall(Toggle) if not ok then Print("추천 퀘스트 창 오류: " .. tostring(err)) end end
-
--- (0.64.0) 비서용 읽기 전용 목록: 지금 캐릭터에게 보이고 아직 끝나지 않은 추천 항목의 복사본 (자료 순서)
+-- (0.64.0) 비서용 읽기 전용 목록: 지금 캐릭터에게 보이고 아직 끝나지 않은 추천 항목의 복사본
 --   { key, cat, catName, title, why, tags = {}, state("progress" "none" "unknown"), doneN, total, quest(지금 단계 퀘스트), minL, recL, reward }
---   창과 같은 판정(EntryOK·EntryState)을 읽기만 합니다. 창·저장 자료는 건드리지 않습니다.
+--   (0.93.0) 엔진(RecommendEngine.lua)이 있으면 grade(등급 열쇠)·gradeName·reason(첫 이유)을 더하고, 등급 순서로 돌려줌.
+--   제외·검증 대기 항목은 넣지 않습니다. 화면·저장 자료는 건드리지 않습니다.
 KQG.RecommendEntries = function()
   local out = {}
-  for _, e in ipairs(D and D.list or {}) do
-    if EntryOK(e) then
-      local st, doneN, total, cur = EntryState(e)
-      if st ~= "done" and st ~= "owned" then
-        local minL, recL = EntryLevels(e)
-        local tags = {}
-        for _, g in ipairs(e.tags or {}) do tags[#tags + 1] = g end
-        local step = e.steps[cur or 1]
-        local _, qid = StepState(step)
-        out[#out + 1] = {
-          key = e.key, cat = e.cat, catName = CAT_NAME[e.cat], title = EntryTitle(e), why = e.why, tags = tags,
-          state = st, doneN = doneN, total = total, quest = qid, minL = minL, recL = recL, reward = RewardShort(e),
-        }
-      end
+  local RE = KQG.RecEngine
+  local evs
+  if RE and RE.All then
+    local ok, all = pcall(RE.All)
+    if ok and type(all) == "table" then evs = all end
+  end
+  local function add(e, ev)
+    local st, doneN, total, cur = EntryState(e)
+    if st == "done" or st == "owned" then return end
+    local minL, recL = EntryLevels(e)
+    local tags = {}
+    for _, g in ipairs(e.tags or {}) do tags[#tags + 1] = g end
+    local _, qid = StepState(e.steps[cur or 1])
+    out[#out + 1] = {
+      key = e.key, cat = e.cat, catName = CAT_NAME[e.cat], title = EntryTitle(e), why = e.why, tags = tags,
+      state = st, doneN = doneN, total = total, quest = qid, minL = minL, recL = recL, reward = RewardShort(e),
+      grade = ev and ev.grade or nil, gradeName = ev and RE.NAME[ev.grade] or nil, reason = ev and RE.FirstReason(ev) or nil,
+    }
+  end
+  if evs then
+    for _, ev in ipairs(evs) do
+      if ev.grade ~= "skip" and ev.grade ~= "wait" and ev.grade ~= "done" then add(ev.e, ev) end
     end
+    return out
+  end
+  for _, e in ipairs(D and D.list or {}) do
+    if EntryOK(e) then add(e, nil) end
   end
   return out
 end
 
--- (0.80.0) 통합 창 모험 › 추천 카드 페이지(KitPages.lua)가 쓰는 읽기 함수들. 창과 같은 판정을 그대로 씀
+-- (0.80.0) 통합 창 모험 › 추천 카드 페이지(KitPages.lua)와 (0.93.0) 엔진(RecommendEngine.lua)이 쓰는 읽기 함수들
 KQG.RecAPI = {
   BuildList = BuildList, CountTab = CountTab, EntryState = EntryState, EntryLevels = EntryLevels, EntryTitle = EntryTitle,
   RewardShort = RewardShort, TagText = TagText, StepLines = StepLines, MyRewards = MyRewards, ItemName = ItemName,
   HasItem = HasItem, ZoneText = ZoneText, StepPick = StepPick, GuideTo = GuideTo, CatName = CAT_NAME,
+  EntryOK = EntryOK, QState = QState, StepState = StepState, Completed = Completed, QTitle = QTitle,
+  Spot = Spot, SpotText = SpotText, AreaMap = AreaMap, MaxSlots = MaxSlots,
   Cats = function() return D and D.cats or {} end, Quests = function() return D and D.quests or {} end,
-  Items = function() return D and D.items or {} end, DB = db, StateText = STATE_TEXT, QStateText = QSTATE_TEXT,
+  Items = function() return D and D.items or {} end, Data = function() return D and D.list or {} end,
+  DB = db, StateText = STATE_TEXT, QStateText = QSTATE_TEXT,
   Ready = function() return D ~= nil and D.list ~= nil end,
 }
-
--- 퀘스트 로그·완료·가방이 바뀌면 열려 있는 창을 0.5초 뒤 한 번 다시 그림
-local ev = CreateFrame("Frame")
-local dueAt = nil
-for _, e in ipairs({ "QUEST_LOG_UPDATE", "QUEST_TURNED_IN", "QUEST_ACCEPTED", "QUEST_REMOVED", "BAG_UPDATE_DELAYED" }) do
-  pcall(ev.RegisterEvent, ev, e)
-end
-ev:SetScript("OnEvent", function()
-  if win and win:IsShown() then dueAt = GetTime() + 0.5 end
-end)
-ev:SetScript("OnUpdate", function()
-  if dueAt and GetTime() >= dueAt then
-    dueAt = nil
-    pcall(Refresh)
-  end
-end)

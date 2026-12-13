@@ -145,7 +145,7 @@ local function classList()
   end
   return out
 end
--- 추천(숨은) 퀘스트: KQG.RecommendEntries 복사본 그대로(제목 비밀값은 버림)
+-- 추천(숨은) 퀘스트: KQG.RecommendEntries 복사본 그대로(제목 비밀값은 버림). (0.93.0) 등급 순서, 제외·검증 대기는 빠짐
 local function recommendList()
   if not K.RecommendEntries then return {} end
   local out = {}
@@ -155,7 +155,8 @@ local function recommendList()
       for _, g in ipairs(e.tags or {}) do tags[#tags + 1] = plain(g) end
       out[#out + 1] = { key = plain(e.key), cat = plain(e.cat), catName = plain(e.catName), title = plain(e.title),
         why = plain(e.why), tags = tags, state = plain(e.state), doneN = num(e.doneN), total = num(e.total),
-        quest = num(e.quest), minL = num(e.minL), recL = num(e.recL), reward = plain(e.reward) }
+        quest = num(e.quest), minL = num(e.minL), recL = num(e.recL), reward = plain(e.reward),
+        grade = plain(e.grade), gradeName = plain(e.gradeName), reason = plain(e.reason) } -- (0.93.0) 등급·첫 이유
     end
   end
   return out
