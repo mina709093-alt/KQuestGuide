@@ -33,6 +33,11 @@ local pendList = {}        -- 조각으로 오는 C/L 메시지 임시 보관
 -- 메인 청크 local 수를 늘리지 않으려고 새 상태는 이 표 하나에 모읍니다.
 local PM = {
   q = {}, GAP = 0.25, pauseUntil = 0, pumpAcc = 0,  -- 송신 큐: 0.25초에 1개, 실패하면 2초 쉼, 같은 메시지 3번 실패하면 버림
+  -- (0.88.0) 게임 제한(접두어당 10개 묶음, 1초에 1개 회복, warcraft.wiki.gg)에 맞춘 토큰. 다 쓰면 1초에 1개
+  tok = 10, TOK_MAX = 10, TOK_RATE = 1,
+  -- (0.88.0) 파티 모드를 켰던 파티원의 파티 모드가 꺼져 보여도(/reload·재접속 뒤) 이 시간 동안은 돌아오기를 기다림.
+  -- 직접 끈 경우(E|3|…|END)는 바로 꺼진 것으로 봄
+  GRACE = 300,
   last = {},              -- 종류 -> 마지막으로 보낸 내용 (같으면 다시 안 보냄)
   beat = 0, BEAT = 60,    -- 하트비트 (예전 30초)
   replyAt = nil, lastReply = -99, lastFull = -99, REPLY_GAP = 5, FULL_GAP = 20,
@@ -43,6 +48,8 @@ local PM = {
   push = nil,             -- 결과를 기다리는 공유 { qid, at, wait, need = {이름=true}, got = {} }
 }
 KQG.PartyPM = PM          -- 시험·진단용
+local function PS() return KQG.PartySession end   -- (0.89.0) 세션 저장·복구 (PartySession.lua)
+local function PC() return KQG.PartyCoop end      -- (0.90.0) 공유 기록·목표 수량·협동 목표 (PartyCoop.lua)
 
 function PM.ResetStat()
   PM.stat = { t0 = GetTime(), sent = {}, bytes = 0, replaced = 0, retry = 0, drop = 0, recv = {}, recvBytes = 0,
@@ -125,6 +132,7 @@ function PM.SendOne()
   if not item then return false end
   local r = RawSend(item.msg, Channel())
   local s = PM.stat
+  PM.lastFail = (r ~= "ok")
   if r == "ok" then
     table.remove(PM.q, 1)
     local k = string.sub(item.msg, 1, 1)
@@ -144,13 +152,17 @@ function PM.SendOne()
 end
 
 function PM.Pump(el)
-  PM.pumpAcc = PM.pumpAcc + (el or 0)
+  el = el or 0
+  PM.tok = math.min(PM.TOK_MAX, PM.tok + el * PM.TOK_RATE)
+  PM.pumpAcc = PM.pumpAcc + el
   if PM.pumpAcc < PM.GAP then return end
   PM.pumpAcc = 0
   if #PM.q == 0 then return end
   if not InParty() then PM.q = {} return end
   if GetTime() < PM.pauseUntil then return end
-  PM.SendOne()
+  if PM.tok < 1 then return end   -- (0.88.0) 묶음을 다 썼으면 회복될 때까지 기다림(예전에는 보내고 결과 3을 받음)
+  PM.tok = PM.tok - 1
+  if PM.SendOne() and PM.lastFail then PM.tok = 0 end   -- 게임이 거절했으면 묶음이 빈 것으로 봄
 end
 
 -- 시험용: 큐를 간격 없이 모두 보냅니다
@@ -325,6 +337,7 @@ local function Broadcast(mode)
   if sendA then SendList("A", acc) L.A = as end
   if sendW then SendList("W", wIds) L.W = ws end
   if sendN then SendList("N", nIds) L.N = ns end
+  if PC() then pcall(PC().SendO, full or mode == "beat") end   -- (0.90.0) 목표 수량(O), 해시에는 넣지 않음(0.88·0.89와 해시가 같도록)
   if sendS or sendC or sendA or sendW or sendN then
     -- 새 버전끼리 빠진 메시지를 알아채도록 해시를 붙입니다(예전 버전은 모르는 종류라 무시)
     Send("H|2|" .. PM.Hash(msg, cs, as, ws, ns), "H")
@@ -443,7 +456,9 @@ function PM.SetIds(name, st, set)
       end
     end
     for qid in pairs(set) do
+      if st.prov[qid] and PC() then PC().Mark(qid, name, "have", true) end   -- (0.90.0) 공유로 임시로 넣었던 퀘스트가 실제 목록에 옴
       if not old[qid] then
+        if PC() then PC().Mark(qid, name, "have", true) end   -- (0.90.0) 목록에 실제로 들어옴 = 받음 확인
         if st.hist then st.hist[qid] = nil end
         if not st.prov[qid] then st.chg = { q = qid, s = "have", t = GetTime() } end
       end
@@ -501,6 +516,26 @@ end
 -- 응답 없음: 마지막 메시지 뒤 PM.QUIET초가 지남
 function PM.Quiet(st)
   return not (st and st.t and GetTime() - st.t < PM.QUIET)
+end
+
+-- (0.88.0) 0.53.0 이상(새 통신)인지 S의 버전 글로 판단. H·W를 받기 전에도 알 수 있어서
+-- 접속 직후 예전 규칙("목록에 없으면 필요")으로 공유하던 것을 막습니다. 모르면 false
+function PM.NewVer(st)
+  if not st then return false end
+  if st.v2 then return true end
+  local a, b = string.match(tostring(st.ver or ""), "^(%d+)%.(%d+)")
+  a, b = tonumber(a), tonumber(b)
+  if not a then return false end
+  return a > 0 or b >= 53
+end
+
+-- (0.88.0) 파티 모드를 켰던 파티원이 /reload·재접속으로 꺼져 보이거나 소식이 끊겨도 PM.GRACE초 동안은
+-- "돌아오는 중"으로 봅니다(파티 퀘스트·공유 완료 상태를 풀지 않음). 직접 끈 경우(END)는 아님
+function PM.Away(st)
+  if not (st and st.wasPm) or st.ended then return false end
+  if st.pm and st.t and GetTime() - st.t < STALE then return false end   -- 켜져 있고 소식도 있음 = 돌아옴
+  local since = (not st.pm and st.pmOffAt) or st.t or 0
+  return GetTime() - since < PM.GRACE
 end
 
 -- 이름의 퀘스트 상태. 그 파티원 정보가 없거나 오래됐으면 nil (모름)
@@ -673,7 +708,7 @@ end
 KQG.PartySlotOrder = function(list)
   local ok, out = pcall(function()
     local t = FreshOrder()
-    local nq = PM.NextQ()
+    local nq = PM.NextQ() or PM.CoopQ()   -- (0.90.0) 지정이 없으면 협동 목표
     if (not t and not nq) or type(list) ~= "table" then return list end
     local res, changed = {}, false
     for i, g in ipairs(list) do res[i] = g end
@@ -750,14 +785,22 @@ end
 KQG.PartyReanchor = function()
   local d = KQG.DB()
   if not (d and d.partyQuest) then return end
-  shareLocked = false
-  syncState = nil
-  if KQG.Print then KQG.Print("기준 지역을 현재 위치로 바꿨습니다. 이 위치에서 퀘스트를 한 번 더 공유합니다.") end
+  -- (0.88.0) 공유를 처음부터 다시 돌리지 않습니다(예전: shareLocked·syncState를 풀어 공유 단계를 다시 시작).
+  -- 이 위치에서 새로 받은 퀘스트는 공유가 끝난 뒤 규칙(새로 받은 것만)으로 공유됩니다.
+  if KQG.Print then KQG.Print("기준 지역을 현재 위치로 바꿨습니다.") end
 end
 
 KQG.PartyHasOrder = function()
   local t = FreshOrder()
-  return t ~= nil
+  return t ~= nil or PM.CoopQ() ~= nil   -- (0.90.0) 협동 목표가 있으면 그 단계를 앞으로 보내야 함
+end
+
+-- (0.90.0) 지금 같이 할 퀘스트(파티 퀘스트 중, PartyCoop.lua). 파티장 지정(nextQ)이 먼저
+function PM.CoopQ()
+  if PM.NextQ() then return nil end
+  if not (PC() and KQG.PartyActive()) then return nil end
+  local ok, c = pcall(PC().Target)
+  return ok and c and c.qid or nil
 end
 
 KQG.PartyRank = function(qid)
@@ -983,6 +1026,12 @@ KQG.PartyNeed = function(g)
     end
   end
   if total < 2 or #names == 0 then return nil end
+  local co = PC() and PC().NeedNote and PC().NeedNote(g)   -- (0.90.0) "함께 · 늦은 사람 친구2 3/10"
+  if co then
+    local base = (#names == total) and "전원" or ((#names == 1 and names[1] == Short(UnitName("player"))) and "나만")
+      or (total >= 3 and (table.concat(names, ", ") .. " (" .. #names .. "/" .. total .. ")") or table.concat(names, ", "))
+    return base .. " · " .. co
+  end
   -- (0.53.0) 공통/일부/개인: 모두 필요하면 "전원", 나만 필요하면 "나만", 3명 이상 중 일부면 이름 뒤에 (필요/전체)
   if #names == total then return "전원" end
   if #names == 1 and names[1] == Short(UnitName("player")) then return "나만" end
@@ -1043,7 +1092,7 @@ local function AllPM()
       local st = roster[Short(m.name)]
       if not st and KQG.DB().partyQuest then
         -- 애드온이 없는 파티원은 파티 퀘스트 진행 중에는 무시한다
-      elseif not st or GetTime() - st.t >= STALE or not st.pm then return false end
+      elseif not st or ((GetTime() - st.t >= STALE or not st.pm) and not PM.Away(st)) then return false end
     end
   end
   return true
@@ -1065,6 +1114,25 @@ end
 
 KQG.PartyDebugState = function() return syncState, shareLocked, AllReady() end
 
+-- (0.89.0) 세션 저장·복구(PartySession.lua)용: 이 파일의 지역 상태를 읽고 되돌립니다
+function PM.Core()
+  return { sync = syncState, shared = shareLocked and true or false, owner = lockedOwner }
+end
+function PM.SetCore(t)
+  syncState, shareLocked, lockedOwner = t.sync, t.shared, t.owner
+  PM.foKey, lastActiveKey = nil, nil
+end
+-- 복구 중(PM.recoverUntil까지)에는 파티원 정보가 아직 없다는 이유로 공유 완료·파티 퀘스트를 풀지 않음
+function PM.Recovering()
+  return PM.recoverUntil ~= nil and GetTime() < PM.recoverUntil
+end
+-- (0.90.0) 협동 계산(PartyCoop.lua)용
+PM.Roster = function() return roster end
+PM.Members = function() return Members() end
+PM.CurMap = function() return CurMap() end
+PM.Short = Short
+PM.SendMsg = function(msg, grp) Send(msg, grp) end
+
 local function Refresh()
   if not frame or not frame:IsShown() then return end
   local inParty, have, need, ms = Conditions()
@@ -1072,19 +1140,17 @@ local function Refresh()
   frame.c1:SetText((inParty and "|cff8cd98c●|r" or "|cffed5c4d●|r") .. "  파티에 속해 있음")
   frame.c2:SetText((allOk and "|cff8cd98c●|r" or "|cffed5c4d●|r") .. "  파티원 모두 이 애드온 사용 (" .. have .. "/" .. need .. ")")
   local on = KQG.DB().partyMode and true or false
-  if on and not allOk then
-    KQG.DB().partyMode = false
-    on = false
-  end
+  -- (0.88.0) 화면 갱신은 상태를 바꾸지 않습니다. 예전에는 창이 열려 있을 때만, 파티원 정보가 2분 넘게
+  -- 없으면(재접속 중 등) 파티 모드를 껐습니다.
   if not on then KQG.DB().partyQuest = false end
   local allPm = AllReady()
   frame.qbtn.label:SetText(KQG.DB().partyQuest and "파티 퀘스트 중지" or "파티 퀘스트 시작")
-  frame.btn.label:SetText(on and "파티 모드 끄기" or "파티 모드 시작")
+  frame.btn.label:SetText(on and "파티 세션 끝내기" or "파티 세션 시작")
   frame.btn.enabled = allOk or on
   frame.st = { qon = KQG.DB().partyQuest and true or false, allPm = allPm, on = on, allOk = allOk }
   local same, why = AllSameMap()
   frame.sameOk = same
-  frame.last:SetText(PM.StatusLine() .. (on and not AllPM() and "|cfff2b851모든 파티원이 파티 모드를 켜면 퀘스트 공유가 시작되고, 끝나면 파티 퀘스트를 시작할 수 있습니다.|r\n" or "") .. (syncState == "sharing" and "|cfff2b851퀘스트 공유 진행 중 (" .. syncCount .. "개 남음)|r\n" or (syncState == "ready" and "|cff8cd98c파티 모드 정상 실행|r\n" or "")) .. "최근 공유: " .. lastShare .. (same and "" or ("\n|cfff2b851공유 대기: " .. tostring(why) .. "|r")))
+  frame.last:SetText(PM.StatusLine() .. (on and not AllPM() and "|cfff2b851모든 파티원이 참여하면 퀘스트 공유가 시작되고, 끝나면 자동으로 함께 진행합니다.|r\n" or "") .. (syncState == "sharing" and "|cfff2b851퀘스트 공유 진행 중 (" .. syncCount .. "개 남음)|r\n" or (syncState == "ready" and "|cff8cd98c파티 모드 정상 실행|r\n" or "")) .. "최근 공유: " .. lastShare .. (same and "" or ("\n|cfff2b851공유 대기: " .. tostring(why) .. "|r")))
   if frame.tShare and frame.tShare.refresh then frame.tShare.refresh() end
   pcall(PM.LeadButtons)
   local shown = math.min(#ms, ROWS)
@@ -1181,7 +1247,7 @@ end
 -- (0.34.2) 이 지역에서 할 퀘스트인지. 지금 안내 단계에 있거나, 퀘스트 지역·목표 위치·제출 NPC가 이 지도에 있거나,
 -- 게임이 이 지도에 표시하는 퀘스트일 때만 그렇다고 봅니다. 알 수 없으면 공유하지 않습니다
 -- (0.34.1까지는 알 수 없는 퀘스트도 공유해서, 파티 모드를 켜면 목록 전체를 공유했습니다).
-local function HereCheck(map)
+local function HereCheck(map, strict)
   local plan, onMap = {}, {}
   for _, g in ipairs(KQG.Steps and KQG.Steps() or {}) do
     if g.map == map and not g.who then
@@ -1206,7 +1272,7 @@ local function HereCheck(map)
       local z = r[KQG.F.ZONE]
       if z and KQG.UiMapOf(z) == map then return true end
       local e = r[KQG.F.END]
-      if e and e[3] and KQG.UiMapOf(e[3]) == map then return true end
+      if not strict and e and e[3] and KQG.UiMapOf(e[3]) == map then return true end   -- (0.90.0) 공유 판단(strict)에서는 제출 NPC만 여기인 퀘스트는 뺌
     end
     local rows = type(obj) == "table" and obj[qid]
     if type(rows) == "table" then
@@ -1218,11 +1284,14 @@ local function HereCheck(map)
   end
 end
 
+PM.Here = function(map, strict) return HereCheck(map, strict) end   -- (0.90.0) PartyCoop.lua용
+
 -- (0.53.0) 이 파티원에게 퀘스트가 필요한지. 새 버전은 그 사람이 보낸 "받을 수 있는 퀘스트"(W)만 믿고,
 -- 예전 버전은 예전처럼 목록에 없으면 필요하다고 봅니다. 공유 결과로 받을 수 없다고 확인된 것은 뺍니다.
 function PM.Lacks(name, st, qid)
   if PM.cant[name] and PM.cant[name][qid] then return false end
-  if st.v2 and st.want then return st.want[qid] and true or false end
+  -- (0.88.0) 새 버전이면 W가 올 때까지 기다림(예전에는 W 전에는 "목록에 없으면 필요"로 보고 공유)
+  if PM.NewVer(st) then return (st.want and st.want[qid]) and true or false end
   return not (st.ids and st.ids[qid])
 end
 
@@ -1235,7 +1304,7 @@ function PM.WantList()
   if not map then return {} end
   local set = KQG.LogSet and KQG.LogSet() or {}
   local level = UnitLevel("player") or 1
-  local Here = HereCheck(map)
+  local Here = HereCheck(map, true)
   local out, seen = {}, {}
   for _, m in ipairs(Members()) do
     local st = not m.me and roster[Short(m.name)]
@@ -1320,7 +1389,7 @@ local function ShareTick()
     end
   end
   if #others == 0 then return end
-  local Here = HereCheck(map)
+  local Here = HereCheck(map, true)
   local me = Short(UnitName("player"))
   -- (0.53.0) 후보를 모아 필요한 사람이 많은 것 → 지금 안내 단계 앞쪽 → 번호 순으로 (예전에는 목록 순서대로 하나)
   local order = {}
@@ -1363,6 +1432,7 @@ local function ShareTick()
     s.shareStart = s.shareStart or now
     s.shareEnd = nil
     PM.push = { qid = qid, at = now, wait = 8, need = c.need, got = {} }
+    if PC() then for nm in pairs(c.need) do PC().Mark(qid, nm, "req") end end   -- (0.90.0) 공유 기록: 요청 보냄
     lastShare = QuestTitle(qid) .. " 공유함"
     Print("파티원에게 퀘스트 공유: " .. QuestTitle(qid))
   else
@@ -1425,6 +1495,7 @@ local function SyncTick0()
     shareLocked = false
     return
   end
+  if PM.Recovering() then return end   -- (0.89.0) 복구 중: 파티원 정보가 다시 올 때까지 상태를 그대로 둠
   if d.partyQuest then
     for _, m in ipairs(Members()) do
       if not m.me and not roster[Short(m.name)] then shareLocked = true syncState = nil return end
@@ -1441,7 +1512,7 @@ local function SyncTick0()
   local map = CurMap()
   if not map then return end
   local pend, n = {}, 0
-  local InZone = HereCheck(map)
+  local InZone = HereCheck(map, true)
   -- (0.53.0) 내가 받을 수 있는 것(W와 같은 계산): 새 버전 파티원의 퀘스트는 이것만 기다림
   local myWant = {}
   for _, q in ipairs(PM.WantList()) do myWant[q] = true end
@@ -1453,7 +1524,7 @@ local function SyncTick0()
       -- (0.33.0) 다른 지도에 있는 파티원은 기다리지 않습니다
       if st and st.ids and GetTime() - st.t < STALE and st.map == map then
         local c = 0
-        if st.v2 and st.want then
+        if PM.NewVer(st) then
           -- (0.53.0) 새 버전: 그 사람이 받을 수 있다고 한 것 중 내가 가진 것 + 내가 받을 수 있는 그 사람 퀘스트만.
           -- 예전에는 레벨·직업·이미 끝냄 때문에 못 받는 퀘스트도 기다려서 60초 시간 초과로 끝나곤 했습니다
           for qid in pairs(set) do
@@ -1586,6 +1657,129 @@ SetPartyQuest = function(on, remote, ownerArg)
   Refresh()
 end
 
+-- (0.91.0) 파티 세션 시작·끝 (예전 [파티 모드 시작]/[파티 모드 끄기] 단추의 내용). 창 단추·메인 창 페이지·참여 확인이 함께 씀
+function PM.StartMode(quiet)
+  local db = KQG.DB()
+  if db.partyMode then return true end
+  local inParty, have, need = Conditions()
+  if not (inParty and have == need) then
+    if not quiet then Print("조건이 충족되지 않았습니다. 파티원 모두 이 애드온을 쓰는지 확인해 주세요.") end
+    return false
+  end
+  db.partyMode = true
+  PM.qManualOff, PM.joinAsk = nil, nil
+  if KQG.SetAnchor then KQG.SetAnchor(CurMap()) end
+  if KQG.Compute then pcall(KQG.Compute) end
+  Print("파티 세션을 시작했습니다. 파티원 모두가 참여하면 퀘스트 공유가 시작되고, 공유가 끝나면 자동으로 함께 진행합니다.")
+  if PS() then pcall(PS().Start) end   -- (0.89.0) 새 세션
+  PM.stat.pmAt, PM.stat.sync = GetTime(), {}   -- (0.53.0) 첫 동기화 시간 측정
+  Broadcast()
+  lastReq = 0
+  Request()
+  Refresh()
+  return true
+end
+function PM.EndMode()
+  local db = KQG.DB()
+  if not db.partyMode then return end
+  if db.partyQuest then SetPartyQuest(false, true) end
+  db.partyMode = false
+  syncState = nil
+  shareLocked = false
+  PM.qManualOff = nil
+  Print("파티 세션을 끝냈습니다.")
+  Send("E|3|-|0|END", "E")   -- (0.88.0) 직접 껐음을 알림(리로드와 구분)
+  if PS() then pcall(PS().Clear) end   -- (0.89.0) 저장한 세션도 지움
+  Broadcast()
+  Refresh()
+end
+-- (0.91.0 D-3) 공유가 끝나고 모두 같은 지역이면 파티 퀘스트(함께 진행)를 자동으로 켬. 파티장(새 버전)이 있으면 파티장만 켜고 Q로 알림
+--   직접 멈춘 경우(PM.qManualOff, /kqg party 함께 끄기)·db.partyAutoQuest == false면 켜지 않음
+function PM.AutoQuest()
+  local db = KQG.DB()
+  if not db.partyMode or db.partyQuest or PM.qManualOff or db.partyAutoQuest == false then return false end
+  if PM.Recovering() or syncState ~= "ready" then return false end
+  if not (AllReady() and AllSameMap()) then return false end
+  local ld = PM.Leader()
+  local me = Short(UnitName("player"))
+  if ld and ld ~= me then
+    local lst = roster[ld]
+    if lst and lst.v2 and lst.pm and GetTime() - (lst.t or 0) < STALE then return false end   -- 파티장이 켬
+  end
+  SetPartyQuest(true, false)
+  return true
+end
+-- (0.91.0 D-4) 파티원이 파티 세션을 시작했는데 나는 아직이면 한 번만 묻기: [참여] [이번엔 안 함]
+--   "이번엔 안 함"은 그 사람이 세션을 끝냈다가(E) 다시 시작하거나 파티가 바뀔 때까지 다시 묻지 않음. 파티를 떠나면 기록을 지움
+PM.joinSkip = {}
+function PM.JoinCheck()
+  local db = KQG.DB()
+  if not InParty() then
+    if PM.joinAsk and PM.joinF then PM.joinF:Hide() end
+    PM.joinSkip, PM.joinAsk = {}, nil
+    return nil
+  end
+  if db.partyMode or db.partyJoinAsk == false or PM.resumeAt or PM.Recovering() then
+    if PM.joinAsk and PM.joinF then PM.joinF:Hide() end
+    PM.joinAsk = nil
+    return nil
+  end
+  local who
+  for _, m in ipairs(Members()) do
+    local nm = Short(m.name)
+    local st = not m.me and roster[nm]
+    if st and st.pm and st.v2 and not st.ended and GetTime() - (st.t or 0) < STALE and not PM.joinSkip[nm] then who = nm break end
+  end
+  if not who then
+    if PM.joinAsk and PM.joinF then PM.joinF:Hide() end
+    PM.joinAsk = nil
+    return nil
+  end
+  if PM.joinAsk and PM.joinAsk.name == who then return who end
+  PM.joinAsk = { name = who, at = GetTime() }
+  PM.ShowJoin(who)
+  return who
+end
+function PM.Join(yes)
+  local a = PM.joinAsk
+  PM.joinAsk = nil
+  if not a then return end
+  if yes then PM.StartMode() else
+    PM.joinSkip[a.name] = true
+    Print("이번에는 참여하지 않습니다. 파티 창의 [파티 세션 시작]으로 언제든 참여할 수 있습니다.")
+  end
+  if PM.joinF then PM.joinF:Hide() end
+  if KQG.PartyPageDirty then pcall(KQG.PartyPageDirty) end
+end
+function PM.ShowJoin(who)
+  if KQG.PartyPageDirty then pcall(KQG.PartyPageDirty) end
+  local S = KQG.Skin
+  if not (S and S.Notice) then return end
+  if not PM.joinF then   -- 공통 알림 카드(Skin S.Notice). 블리자드 StaticPopup은 건드리지 않음
+    local n = S.Notice("KQGPartyJoinAsk", "파티 세션", 380)
+    n:SetPoint("TOP", UIParent, "TOP", 0, -160)
+    n:AddButton("참여", "primary", function() PM.Join(true) end)
+    n:AddButton("이번엔 안 함", "secondary", function() PM.Join(false) end)
+    if UISpecialFrames then tinsert(UISpecialFrames, "KQGPartyJoinAsk") end
+    PM.joinF = n
+  end
+  PM.joinF:Show()
+  PM.joinF:SetBody(who .. " 님이 파티 세션을 시작했어요. 참여할까요?", "참여하면 서로 받은 퀘스트를 공유하고 진행도를 함께 봐요. 이 파티에서는 다시 묻지 않아요.")
+end
+PM.AllReady = function() return AllReady() end
+PM.MyStatus = function() return MyStatus() end
+PM.Frac = function(st) return Frac(st) end
+PM.Stale = STALE
+PM.SetPQ = function(on, remote) SetPartyQuest(on, remote) end
+PM.ShareInfo = function() return lastShare end
+PM.Refresh = function() pcall(Refresh) end
+PM.AllPM = function() return AllPM() end
+PM.AllSameMap = function() return AllSameMap() end
+PM.Conditions = function() return Conditions() end
+PM.Sync = function() return syncState, syncCount end
+PM.Owner = function() return OwnerName() end
+PM.Title = function(qid) return QuestTitle(qid) end
+
 local function Build()
   local f = CreateFrame("Frame", "KQGPartyFrame", UIParent)
   f:SetWidth(340)
@@ -1634,8 +1828,10 @@ local function Build()
       return
     end
     if db.partyQuest then
+      PM.qManualOff = true   -- (0.91.0) 직접 멈추면 자동으로 다시 켜지 않음
       SetPartyQuest(false, false)
     else
+      PM.qManualOff = nil
       if not AllSameMap() then
         Print("파티원이 모두 같은 지역에 있어야 시작할 수 있습니다.")
         return
@@ -1646,31 +1842,8 @@ local function Build()
   f.qbtn = qbtn
 
   local btn = Btn("", "secondary", 30)
-  btn:SetScript("OnClick", function()
-    local db = KQG.DB()
-    if db.partyMode then
-      if db.partyQuest then SetPartyQuest(false, true) end
-      db.partyMode = false
-      syncState = nil
-      shareLocked = false
-      Print("파티 모드를 껐습니다.")
-      Broadcast()
-    else
-      local inParty, have, need = Conditions()
-      if not (inParty and have == need) then
-        Print("조건이 충족되지 않았습니다. 파티원 모두 이 애드온을 쓰는지 확인해 주세요.")
-        return
-      end
-      db.partyMode = true
-      if KQG.SetAnchor then KQG.SetAnchor(CurMap()) end
-      if KQG.Compute then pcall(KQG.Compute) end
-      Print("파티 모드를 시작했습니다. 파티원 모두가 파티 모드를 켜면 퀘스트 공유가 시작됩니다.")
-      PM.stat.pmAt, PM.stat.sync = GetTime(), {}   -- (0.53.0) 첫 동기화 시간 측정
-      Broadcast()
-      lastReq = 0
-      Request()
-    end
-    Refresh()
+  btn:SetScript("OnClick", function()   -- (0.91.0 D-3) [파티 세션 시작] / [파티 세션 끝내기] 단추 하나
+    if KQG.DB().partyMode then PM.EndMode() else PM.StartMode() end
   end)
   f.btn = btn
 
@@ -1793,14 +1966,14 @@ function PM.Narrow(shown, more)
   At(f.hd, L, -58)
   At(f.c1, L, -81)
   At(f.c2, L, -100)
-  At(f.qbtn, L, -124, W, 30)
-  At(f.btn, L, -160, W, 30)
-  At(f.tShare, L, -196, half, 26)
-  At(f.tAccept, L + half + 6, -196, half, 26)
-  At(f.bNext, L, -228, half, 26)
-  At(f.bLock, L + half + 6, -228, half, 26)
-  f.panels.cond:Place(X, -48, 312, 216)
-  local top = -272
+  f.qbtn:Hide()   -- (0.91.0 D-3) 파티 퀘스트는 공유가 끝나면 자동. 단추는 [파티 세션] 하나
+  At(f.btn, L, -124, W, 30)
+  At(f.tShare, L, -160, half, 26)
+  At(f.tAccept, L + half + 6, -160, half, 26)
+  At(f.bNext, L, -192, half, 26)
+  At(f.bLock, L + half + 6, -192, half, 26)
+  f.panels.cond:Place(X, -48, 312, 180)
+  local top = -236
   At(f.hd2, L, top - 10)
   for i, h in ipairs(f.heads) do At(h, 24 + PM.N_X[i], top - 32) end
   local y = top - 48
@@ -1935,14 +2108,14 @@ function PM.SetWide(on)
     At(f.hd, L, -14)
     At(f.c1, L, -40)
     At(f.c2, L, -60)
-    At(f.qbtn, L, -86, W, 30)
-    At(f.btn, L, -122, W, 30)
+    f.qbtn:Hide()   -- (0.91.0 D-3)
+    At(f.btn, L, -86, W, 30)
     local half = (W - 6) / 2
-    At(f.tShare, L, -162, half, 26)
-    At(f.tAccept, L + half + 6, -162, half, 26)
-    At(f.bNext, L, -194, half, 26)
-    At(f.bLock, L + half + 6, -194, half, 26)
-    At(f.last, L, -234, W)
+    At(f.tShare, L, -126, half, 26)
+    At(f.tAccept, L + half + 6, -126, half, 26)
+    At(f.bNext, L, -158, half, 26)
+    At(f.bLock, L + half + 6, -158, half, 26)
+    At(f.last, L, -198, W)
     f.note:ClearAllPoints()
     f.note:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", L, 14)
     f.note:SetWidth(W)
@@ -2067,6 +2240,7 @@ function PM.OnSystem(text)
         PM.cant[who][p.qid] = true
         lastShare = title .. " → " .. who .. " 받을 수 없음"
       end
+      if PC() then PC().Mark(p.qid, who, e.kind) end   -- (0.90.0) 공유 기록: acc·busy·far·cant (acc는 아직 '받음'이 아님)
       -- 기다리던 사람이 모두 답했으면 바로 다음 공유로
       local all = true
       for nm in pairs(p.need) do if not p.got[nm] then all = false end end
@@ -2131,7 +2305,8 @@ function PM.QLines(qid)
     local tail = ""
     if not m.me and st and PM.Quiet(st) then tail = " (응답 없음)" end
     if not m.me and st and not st.v2 then tail = tail .. " (예전 버전: 받을 수 있음·선행 필요는 모름)" end
-    L[#L + 1] = "  " .. nm .. ": " .. (s and PM.STATE_TEXT[s] or "모름") .. tail
+    local extra = PC() and PC().QLine and PC().QLine(m.me and nil or nm, qid) or ""   -- (0.90.0) 목표 수량·공유 기록
+    L[#L + 1] = "  " .. nm .. ": " .. (s and PM.STATE_TEXT[s] or "모름") .. extra .. tail
   end
   return L
 end
@@ -2236,6 +2411,8 @@ function PM.StatusLine()
   if KQG.PartyActive() and lockedOwner then p[#p + 1] = "기준 " .. lockedOwner end
   local nq = PM.NextQ()
   if nq then p[#p + 1] = "다음: " .. CutText(QuestTitle(nq), 40) end
+  local cq = PM.CoopQ()
+  if cq and PC() then p[#p + 1] = "함께: " .. CutText(QuestTitle(cq), 40) .. (PC().LagText() or "") end
   if PM.lockOrder then p[#p + 1] = "순서 잠금" end
   if #p > 0 then L[#L + 1] = table.concat(p, " · ") end
   local s = PM.stat
@@ -2375,6 +2552,7 @@ function PM.OnQ(sender, msg)
     PM.TakeOwner(owner, "파티장이 바뀌어")
     return
   end
+  if not on and d.partyQuest then PM.qManualOff = true end   -- (0.91.0) 파티원이 멈췄으면 자동으로 다시 켜지 않음
   SetPartyQuest(on, true, owner)
 end
 
@@ -2418,6 +2596,7 @@ pcall(ev.RegisterEvent, ev, "PARTY_LEADER_CHANGED")   -- (0.53.0 6단계) 없으
 -- (0.53.0) 예전 pendingAt(목록 갱신·요청마다 전체 방송 + 요청)은 PM.dirtyAt(바뀐 것만)과 PM.replyAt(요청에 답만)으로 나눴습니다
 ev:SetScript("OnEvent", function(_, event, a1, a2, a3, a4)
   if event == "PLAYER_LOGIN" then
+    if PS() then pcall(PS().OnLogin) end   -- (0.89.0) 저장한 세션이 있으면 1초 뒤 복구 시도
     local fn = (C_ChatInfo and C_ChatInfo.RegisterAddonMessagePrefix) or RegisterAddonMessagePrefix
     if fn then
       local ok, res = pcall(fn, PREFIX)
@@ -2458,7 +2637,16 @@ ev:SetScript("OnEvent", function(_, event, a1, a2, a3, a4)
         st.rawS, st.tS = a2, GetTime()
         st.ver, st.level, st.map, st.log = ver, tonumber(lv), tonumber(map), tonumber(log)
         st.zdone, st.ztotal, st.t = tonumber(zd), tonumber(zt), GetTime()
+        local wasOn = st.pm
         st.pm, st.syncing, st.pq = (pmf == "1" or pmf == "2"), (pmf == "2"), (pqf == "1")
+        -- (0.88.0) 파티 모드 켬·꺼짐 변화 기록 (PM.Away)
+        if st.pm then
+          local back = st.wasPm and (wasOn == false or st.pmOffAt) and not st.ended
+          st.wasPm, st.pmOffAt, st.ended = true, nil, nil
+          if back then PM.Returned(sender, st) end
+        elseif wasOn and not st.pmOffAt then
+          st.pmOffAt = GetTime()
+        end
         PM.foKey = nil
         -- 목록이 길어 S에서 뺀 경우(목록 수는 있는데 번호가 비어 있음)는 L로 받은 목록을 지우지 않음
         if not (ids == "" and (st.log or 0) > 0 and st.ids) then PM.SetIds(sender, st, set) end
@@ -2479,6 +2667,10 @@ ev:SetScript("OnEvent", function(_, event, a1, a2, a3, a4)
           end
         end
       end
+    elseif kind == "O" then
+      if PC() then pcall(PC().OnO, sender, a2) end   -- (0.90.0) 그 파티원의 목표 수량
+    elseif kind == "E" then
+      PM.OnE(sender, a2)   -- (0.88.0) 세션 알림. 지금은 END(직접 끔)만
     elseif kind == "Y" then
       local who = string.match(a2, "^Y|2|(.*)$")
       if who and Short(who) == Short(UnitName("player")) then PM.ReplyLater(true) end
@@ -2510,7 +2702,9 @@ ev:SetScript("OnEvent", function(_, event, a1, a2, a3, a4)
       end
       PM.dirtyAt = PM.dirtyAt or (GetTime() + 1.5)
       if fresh then PM.needReq, PM.last = true, {} lastReq = 0 end   -- 모르는 사람이 들어왔을 때만 요청 (내 상태도 처음부터 다시)
+      if PS() and not KQG.DB().partyMode then pcall(PS().OnLogin) end   -- (0.89.0) 잠깐 깨졌던 파티에 다시 들어옴: 세션 복구 시도
     else
+      if PS() and KQG.DB().partyMode then pcall(PS().Pause) end   -- (0.89.0) 파티가 깨져도 세션은 30분 보관
       KQG.DB().partyMode = false
       KQG.DB().partyQuest = false
       PM.q, PM.push, PM.last = {}, nil, {}
@@ -2549,6 +2743,25 @@ ev:SetScript("OnEvent", function(_, event, a1, a2, a3, a4)
     if not ok and KQG.ReportBug then KQG.ReportBug("파티수락", err, "") end
   end
 end)
+
+-- (0.88.0) E|3|세션|세대|동작: 지금은 END(그 사람이 파티 모드를 직접 끔)만 읽습니다. 예전 버전은 모르는 종류라 무시
+function PM.OnE(sender, msg)
+  local act = string.match(msg, "^E|3|[^|]*|[^|]*|(%u+)")
+  local st = roster[sender]
+  if act == "END" and st then
+    st.ended, st.pmOffAt, st.wasPm = true, nil, nil
+    PM.joinSkip[sender] = nil   -- (0.91.0) 다시 시작하면 다시 물음
+  end
+end
+
+-- (0.88.0) 꺼져 보이던 파티원이 다시 파티 모드를 켬: 파티 퀘스트 중이면 바로 알려 다시 같이 진행(하트비트 60초를 기다리지 않음)
+function PM.Returned(name, st)
+  local d = KQG.DB()
+  if d.partyQuest and lockedOwner and not st.pq then
+    Send("Q|1|" .. lockedOwner, "Q")
+  end
+  PM.foKey = nil
+end
 
 -- (0.53.0) 바뀐 것을 묶어서 한 번 보냅니다. 명단에 없는 파티원이 있으면 요청도 (모르는 사람이 들어왔거나 /reload 뒤)
 function PM.Dirty()
@@ -2612,7 +2825,8 @@ ev:SetScript("OnUpdate", function(_, el)
     end
     pcall(PM.CurBeat)
     pcall(PM.LeaderTick)
-    if KQG.DB().partyQuest then
+    if PS() then pcall(PS().Tick) end   -- (0.89.0) 세션 저장(3초마다, 바뀐 것만)
+    if KQG.DB().partyQuest and not PM.Recovering() then
       local stay = (lockedOwner == nil)
       for _, m in ipairs(Members()) do if Short(m.name) == lockedOwner then stay = true end end
       -- (0.53.0 6단계) 기준이 파티를 떠나면 새 파티장(새 버전)이 이어받음. 없으면 예전처럼 파티 퀘스트를 끔
@@ -2620,15 +2834,19 @@ ev:SetScript("OnUpdate", function(_, el)
       if not AllPM() or not stay then SetPartyQuest(false, true) end
       -- (0.53.0) 기준(새 버전)이 파티 퀘스트를 껐다고 30초 넘게 알리는데 나만 켜져 있으면 끔 (Q가 빠진 경우)
       local ost = KQG.DB().partyQuest and lockedOwner and roster[lockedOwner]
-      if ost and ost.v2 and now - ost.t < STALE and not ost.pq then
+      if ost and ost.v2 and now - ost.t < STALE and not ost.pq and ost.pm then   -- (0.88.0) 파티 모드까지 꺼졌으면(리로드 등) 돌아오기를 기다림
         PM.qOff = PM.qOff or now
-        if now - PM.qOff > 30 then PM.qOff = nil SetPartyQuest(false, true) end
+        if now - PM.qOff > 30 then PM.qOff, PM.qManualOff = nil, true SetPartyQuest(false, true) end
       else
         PM.qOff = nil
       end
     end
     local okY, errY = pcall(SyncTick)
     if not okY and KQG.ReportBug then KQG.ReportBug("파티동기", errY, "") end
+    local okQ, errQ = pcall(PM.AutoQuest)   -- (0.91.0 D-3)
+    if not okQ and KQG.ReportBug then KQG.ReportBug("파티자동", errQ, "") end
+    pcall(PM.JoinCheck)   -- (0.91.0 D-4)
+    if KQG.PartyPageDirty then pcall(KQG.PartyPageDirty) end   -- (0.91.0) 메인 창 모험 › 파티 페이지(보일 때만 다시 그림)
     local okR, errR = pcall(PrereqTick)
     if not okR and KQG.ReportBug then KQG.ReportBug("파티선행", errR, "") end
     pcall(SendSteps, false)
@@ -2638,6 +2856,11 @@ ev:SetScript("OnUpdate", function(_, el)
     for _, t in ipairs({ pendList, pend, pendSteps }) do
       for k, pe in pairs(t) do if pe.at and now - pe.at > 20 then t[k] = nil end end
     end
+  end
+  if PM.resumeAt and now >= PM.resumeAt then
+    PM.resumeAt = nil
+    local ok, err = pcall(PS().Resume)
+    if not ok and KQG.ReportBug then KQG.ReportBug("파티복구", err, "") end
   end
   if PM.dirtyAt and now >= PM.dirtyAt then
     PM.dirtyAt = nil
@@ -2688,6 +2911,8 @@ KQG.PartyCommand = function(arg)
     PM.Lock(arg == "lock")
     return
   end
+  local ss = string.match(arg, "^세션%s*(.*)$") or string.match(arg, "^session%s*(.*)$")
+  if ss and PS() then PS().Command(ss) return end   -- (0.89.0) /kqg party 세션 [끄기|켜기]
   if arg == "stat" then
     for _, t in ipairs(PM.StatLines()) do Print(t) end
     return

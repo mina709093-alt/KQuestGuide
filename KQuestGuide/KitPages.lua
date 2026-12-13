@@ -948,6 +948,241 @@ KP.PAGES.gear = {
 }
 
 ---------------------------------------------------------------------------
+-- (0.91.0) 모험 › 파티 (카드 배치, 시안 승인 2026-12-13) — 자료는 PartyView.lua PV.Model(), 동작은 PV.Act
+--   위: 참여 확인 띠([참여][이번엔 안 함])·복구 띠([새로 시작]/[지금 버리기]) = 머리만 있는 Section 카드
+--   왼쪽: "파티원" = StatRow(칸이 좁아지면 한 줄 List) / "함께하는 퀘스트" = List(두 줄, 오른쪽에 파티원별 진행, 줄을 누르면 길 안내)
+--   오른쪽: "지금 함께"·"세션"·"공유 기록" = Section + Detail(창이 낮으면 세션과 공유 기록을 한 카드로), 맨 아래 단추 하나 = Toolbar 주 단추
+--   예전 파티 창(KQGPartyFrame)은 길잡이 [파티] 단추로 그대로 엽니다. 그래서 여는 함수는 감싸지 않습니다.
+---------------------------------------------------------------------------
+local PT_CELL = 76   -- 목록 오른쪽 글에서 한 사람이 쓰는 폭
+local PT_CARD = 120  -- 파티원 칸의 가장 작은 폭. 이보다 좁으면 한 줄 목록으로
+
+local function Tone(t)
+  local T = Skin().T
+  if t == "accent" then return T.accent end
+  if t == "warn" then return T.warning end
+  if t == "muted" then return T.muted end
+  return T.text
+end
+local function Tint(c, text)
+  return string.format("|cff%02x%02x%02x%s|r", math.floor(c[1] * 255 + 0.5), math.floor(c[2] * 255 + 0.5), math.floor(c[3] * 255 + 0.5), tostring(text or ""))
+end
+
+local function PtAct(pg, act, val)
+  K.PartyView.Act(act, val)
+  KP.PartyRefresh(pg)
+end
+
+local function PtQuestTip(pg, row, it)
+  local q = it.raw
+  local T = Skin().T
+  GameTooltip:SetOwner(row, "ANCHOR_RIGHT")
+  GameTooltip:AddLine(tostring(q.title), T.text[1], T.text[2], T.text[3], true)
+  local nc = Tone(q.tone)
+  if q.note then GameTooltip:AddLine(q.note, nc[1], nc[2], nc[3], true) end
+  for i, name in ipairs(pg.m and pg.m.cols or {}) do
+    local c = q.cells[i]
+    local cc = Tone(c and c[2])
+    GameTooltip:AddDoubleLine(name, c and c[1] or "—", T.text2[1], T.text2[2], T.text2[3], cc[1], cc[2], cc[3])
+  end
+  GameTooltip:AddLine("줄을 누르면 길 안내", T.muted[1], T.muted[2], T.muted[3])
+  GameTooltip:Show()
+end
+
+local function PartyBuild(parent, pg)
+  local Kt = Kit()
+  pg.parent = parent
+  -- 띠
+  pg.join = Kt.Section(parent, "")
+  pg.join.yes = pg.join:AddHeadButton("참여", "selected", 64, function() PtAct(pg, "join") end)
+  pg.join.no = pg.join:AddHeadButton("이번엔 안 함", "secondary", 92, function() PtAct(pg, "skip") end)
+  pg.strip = Kt.Section(parent, "")
+  pg.strip.btn = pg.strip:AddHeadButton("", "secondary", 92, function()
+    local s = pg.m and pg.m.strip
+    if s and s.btn then PtAct(pg, s.btn[2]) end
+  end)
+  -- 왼쪽
+  pg.memCard = Kt.Section(parent, "파티원")
+  pg.memRows = {}   -- [사람 수] = StatRow
+  pg.memList = Kt.List(pg.memCard.body, { rowH = 30, titleW = 96, empty = "",
+    onSelect = function() pg.memList:Select(nil) end })
+  pg.qCard = Kt.Section(parent, "함께하는 퀘스트")
+  pg.qList = Kt.List(pg.qCard.body, { twoLine = true, empty = "",
+    onSelect = function(it) PtAct(pg, "guide", it.key) end,
+    onEnter = function(row, it) PtQuestTip(pg, row, it) end,
+    onLeave = function() GameTooltip:Hide() end })
+  -- 오른쪽
+  pg.coopCard = Kt.Section(parent, "지금 함께")
+  pg.coop = Kt.Detail(pg.coopCard.body)
+  pg.sesCard = Kt.Section(parent, "세션")
+  pg.ses = Kt.Detail(pg.sesCard.body)
+  pg.ledCard = Kt.Section(parent, "공유 기록")
+  pg.led = Kt.Detail(pg.ledCard.body)
+  pg.foot = Kt.Toolbar(parent)
+  pg.go = pg.foot:SetPrimary("", function()
+    local p = pg.m and pg.m.primary
+    if p and p.enabled then PtAct(pg, p.act) end
+  end)
+  -- 창 크기를 바꾸면 받아 둔 자료로 다시 배치
+  Kt.OnSize(parent, function() if pg.m then KP.PartyDraw(pg) end end)
+  -- 화면을 열면 예전 파티 창처럼 내 상태를 보내고 파티원 소식을 요청(묶음 처리 PM.Dirty가 함)
+  parent:HookScript("OnShow", function()
+    local PM = K.PartyPM
+    if PM then PM.needReq, PM.dirtyAt = true, GetTime() + 0.2 end
+  end)
+  parent:HookScript("OnHide", function() GameTooltip:Hide() end)
+end
+
+function KP.PartyRefresh(pg)
+  pg.m = K.PartyView.Model()
+  KP.PartyDraw(pg)
+end
+
+-- 카드 자리. 돌려주는 값: 왼쪽 카드 안쪽 폭, 파티원을 칸으로 그릴지, 세션·공유 기록을 나눠 그릴지
+local function PartyLayout(pg)
+  local Kt, m, parent = Kit(), pg.m, pg.parent
+  local G = Kt.GAP
+  local w, h = Kt.W(parent), Kt.H(parent)
+  local rw = math.max(206, math.min(270, math.floor(w * 0.32)))
+  local lw = w - rw - G
+  local inner = lw - Kt.PAD * 2
+  local top = 0
+  for _, s in ipairs({ { pg.join, m.join }, { pg.strip, m.strip } }) do
+    s[1]:SetShown(s[2] ~= nil)
+    if s[2] then
+      s[1]:ClearAllPoints()
+      s[1]:SetPoint("TOPLEFT", parent, "TOPLEFT", 0, -top)
+      s[1]:SetPoint("TOPRIGHT", parent, "TOPRIGHT", 0, -top)
+      s[1]:SetHeight(Kt.HEAD + 1)
+      top = top + Kt.HEAD + 1 + G
+    end
+  end
+  -- 왼쪽
+  local frameH = Kt.HEAD + 8 + Kt.PAD -- 카드 머리 + 안 여백
+  local n = #m.members
+  local asCards = n > 0 and (inner - G * (n - 1)) / n >= PT_CARD
+  local memH = frameH + (asCards and Kt.STAT_H or (math.min(n, h >= 560 and 5 or 3) * 30 + 16))
+  pg.memCard:ClearAllPoints()
+  pg.memCard:SetPoint("TOPLEFT", parent, "TOPLEFT", 0, -top)
+  pg.memCard:SetSize(lw, memH)
+  pg.qCard:ClearAllPoints()
+  pg.qCard:SetPoint("TOPLEFT", pg.memCard, "BOTTOMLEFT", 0, -G)
+  pg.qCard:SetPoint("BOTTOMLEFT", parent, "BOTTOMLEFT", 0, 0)
+  pg.qCard:SetWidth(lw)
+  -- 오른쪽
+  pg.foot:ClearAllPoints()
+  pg.foot:SetPoint("BOTTOMRIGHT", parent, "BOTTOMRIGHT", 0, 0)
+  pg.foot:SetWidth(rw)
+  local coopH = frameH + (m.coop and 112 or 56)
+  local sesH = frameH + 28 + 22 * math.max(0, #m.session - 1)
+  local ledH = frameH + 60
+  local split = coopH + sesH + ledH + G * 2 <= h - top - Kt.TOOL_H - G
+  pg.coopCard:ClearAllPoints()
+  pg.coopCard:SetPoint("TOPRIGHT", parent, "TOPRIGHT", 0, -top)
+  pg.coopCard:SetSize(rw, coopH)
+  pg.sesCard:ClearAllPoints()
+  pg.sesCard:SetPoint("TOPRIGHT", pg.coopCard, "BOTTOMRIGHT", 0, -G)
+  pg.sesCard:SetWidth(rw)
+  if split then pg.sesCard:SetHeight(sesH) else pg.sesCard:SetPoint("BOTTOM", pg.foot, "TOP", 0, G) end
+  pg.ledCard:SetShown(split)
+  pg.ledCard:ClearAllPoints()
+  pg.ledCard:SetPoint("TOPRIGHT", pg.sesCard, "BOTTOMRIGHT", 0, -G)
+  pg.ledCard:SetSize(rw, ledH)
+  return inner, asCards, split, rw
+end
+
+function KP.PartyDraw(pg)
+  local Kt, T, m = Kit(), Skin().T, pg.m
+  local PV = K.PartyView
+  local inner, asCards, split, rw = PartyLayout(pg)
+  pg.asCards, pg.split = asCards, split
+  -- 띠
+  if m.join then pg.join:SetTitle(m.join.name .. " 님이 파티 세션을 시작했어요") end
+  if m.strip then
+    local b = m.strip.btn
+    pg.strip.btn:SetShown(b ~= nil)
+    if b then pg.strip.btn:SetLabel(b[1]) end
+    pg.strip:SetTitle(m.strip.title .. (m.strip.detail and Tint(T.text2, "  ·  " .. m.strip.detail) or ""))
+  end
+  -- 파티원
+  pg.memCard:SetTitle("파티원  " .. Tint(T.muted, m.head.sub))
+  pg.memCard:SetHeadPill(m.phase ~= "idle" and m.phase ~= "solo" and "세션 진행 중" or nil, T.accent)
+  local n = #m.members
+  for k, r in pairs(pg.memRows) do r:SetShown(asCards and k == n) end
+  pg.memList:SetShown(not asCards)
+  if asCards then
+    local row = pg.memRows[n]
+    if not row then
+      row = Kt.StatRow(pg.memCard.body, n)
+      row:SetPoint("TOPLEFT", pg.memCard.body, "TOPLEFT", 0, 0)
+      pg.memRows[n] = row
+    end
+    row:SetWidth(inner)
+    row:Layout()
+    for i, e in ipairs(m.members) do row:Set(i, e.name .. (e.me and " (나)" or ""), e.status, e.sub, Tone(e.tone)) end
+  else
+    local items = {}
+    for i, e in ipairs(m.members) do
+      local c = Tone(e.tone)
+      items[i] = { key = e.name, title = e.name .. (e.me and " (나)" or ""), sub = e.sub, dot = c, pill = { e.status, c } }
+    end
+    pg.memList:SetItems(items, true)
+  end
+  -- 함께하는 퀘스트: 사람마다 "이름 진행"을 오른쪽에. 사람이 많아 폭이 모자라면 둘째 줄로
+  pg.qCard:SetTitle("함께하는 퀘스트  " .. Tint(T.muted, "기다리는 사람이 많은 순"))
+  local need = #m.cols * PT_CELL
+  local atRight = need <= inner * 0.53
+  pg.qList.rightW = atRight and math.max(1, need) or 1
+  local items, sel = {}, nil
+  for i, q in ipairs(m.quests) do
+    local cells = {}
+    for c, name in ipairs(m.cols) do
+      local v = q.cells[c] or { "—", "muted" }
+      cells[c] = Tint(T.muted, PV.Cut(name, 12)) .. " " .. Tint(Tone(v[2]), v[1])
+    end
+    local line = table.concat(cells, "  ")
+    items[i] = { key = q.qid, raw = q, title = q.rank .. "  " .. tostring(q.title),
+      sub = atRight and Tint(Tone(q.tone), q.note) or line, right = atRight and line or nil }
+    if q.target then sel = q.qid end
+  end
+  pg.qList:SetEmpty(m.hint)
+  pg.qList.sel = sel
+  pg.qList:SetItems(items, true)
+  pg.count = #items
+  -- 지금 함께
+  local co = m.coop
+  if co then
+    local lines = {}
+    if co.lagText then lines[#lines + 1] = "늦은 사람 " .. Tint(T.warning, co.lagText) end
+    lines[#lines + 1] = co.waitN > 0 and (co.waitN .. "명이 끝내고 기다리는 중") or (co.needN .. "명이 진행 중")
+    pg.coop:ShowItem({ title = co.title, text = table.concat(lines, "\n"),
+      buttons = { { "길잡이로 안내", "primary", function() PtAct(pg, "guide", co.qid) end, rw - Kt.PAD * 2 } } })
+  else
+    pg.coop:ShowItem({ empty = m.hint })
+  end
+  -- 세션: 첫 값(상태)은 길어서 제목으로, 나머지는 값 줄
+  local kv = {}
+  for i = 2, #m.session do kv[#kv + 1] = m.session[i] end
+  pg.sesCard:SetTitle(split and "세션" or "세션 · 공유 기록")
+  pg.ses:ShowItem({ title = m.session[1] and m.session[1][2] or "-", kv = kv, text = not split and m.ledger.text or nil })
+  pg.led:ShowItem({ empty = Tint(T.text2, m.ledger.text) .. "\n" .. m.ledger.sub })
+  -- 맨 아래 단추 하나
+  local p = m.primary
+  pg.foot:SetPrimary(p.text, pg.go.fn, rw)
+  pg.go:SetKind(p.act == "start" and "primary" or "secondary")
+  if p.enabled then pg.go:Enable() else pg.go:Disable() end
+  pg.go:SetAlpha(p.enabled and 1 or 0.45)
+end
+
+KP.PAGES.party = {
+  cat = "adventure", id = "party", title = "파티", order = 25,
+  build = PartyBuild, refresh = function(pg) KP.PartyRefresh(pg) end,
+  -- 등록될 때만: Party.lua의 3초 틱·참여 확인이 부르는 "다시 그릴 것" 표시
+  route = function() K.PartyPageDirty = function() Dirty("adventure", "party") end end,
+  events = { "GROUP_ROSTER_UPDATE" },
+}
+
+---------------------------------------------------------------------------
 -- 등록
 ---------------------------------------------------------------------------
 local evFrame

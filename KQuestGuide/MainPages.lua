@@ -91,7 +91,7 @@ E.DEFS = {
 
 -- (0.80.0) 코어 공통 페이지 틀(0.5.0+, Get("Kit"))이 있으면 KitPages.lua가 카드 페이지로 새로 그리는 화면.
 --   이 화면은 옛 창을 띄우지(EmbedWindow) 않습니다. 틀이 없는 코어면 지금처럼 옛 창을 띄웁니다.
-E.NATIVE = { quests = true, recommend = true, dungeon = true, cleanup = true, itemclean = true, gear = true } -- (0.82.0) gear
+E.NATIVE = { quests = true, recommend = true, dungeon = true, cleanup = true, itemclean = true, gear = true, party = true } -- (0.82.0) gear, (0.91.0) party
 local function HasKit(a)
   if type(a.Get) ~= "function" then return false end
   local ok, k = pcall(a.Get, "Kit")
