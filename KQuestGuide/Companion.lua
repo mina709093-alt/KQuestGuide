@@ -311,6 +311,7 @@ local function connect()
     toggle = false, -- 끄기 미지원: 설정 창에 [항상] (코어 0.1.4. 그보다 옛 코어는 이 칸을 모르고 켬·끔을 보여 주지만 끔이 아무것도 안 함)
     open = openMain, -- (0.70.0) 코어 0.2.0 비서 창 [열기]. 옛 코어는 이 칸을 무시
     slash = "/kqg",
+    openSettings = function() if K.OpenStarterSettings then K.OpenStarterSettings() end end, -- (0.94.0) 카드 [설정] = 설정 › 시작 아이템
     action = { label = guideLabel, run = guideToggle }, -- (0.71.0) 코어 0.2.1. 옛 코어는 이 칸을 무시
   })
   if type(ac.AddStatus) == "function" then pcall(ac.AddStatus, MODULE_ID, statusLines, 50) end

@@ -34,19 +34,12 @@ local function Wanted()
   return out
 end
 
-local function NpcId(guid)
-  if type(guid) ~= "string" then return nil end
-  local kind, _, _, _, _, id = strsplit("-", guid)
-  if kind ~= "Creature" and kind ~= "Vehicle" then return nil end
-  return tonumber(id)
-end
-
 local function Match(unit)
   if not unit then return nil end
   local ok, guid = pcall(UnitGUID, unit)
   if not ok or not guid then return nil end
   stat.lastGuid = tostring(guid)
-  local id = NpcId(guid)
+  local id = KQG.NpcIdFromGUID(guid) -- 같은 해석 함수 하나만 씀 (StarterIcons.lua, 0.94.0)
   stat.lastId = tostring(id)
   if not id then return nil end
   local w = Wanted()[id]

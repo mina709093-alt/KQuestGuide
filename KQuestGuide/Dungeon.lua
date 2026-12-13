@@ -560,6 +560,21 @@ local function RowBosses(d, it)
   return nil
 end
 
+-- (0.94.0) 보스가 떨어뜨리는 아이템으로 시작하는 줄이면 그 시작 아이템 이름(모르면 "보스 드롭"), 아니면 nil.
+--   인스턴스 안에서는 이름표 아이콘이 쉬므로(GUID 비밀값) [보스별] 보기가 이 표시로 안내합니다. 받았거나 끝낸 줄은 nil.
+local function StarterOf(d, it)
+  if it.child or it.follow or it.view or it.state ~= "none" then return nil end
+  for _, b in ipairs(BossesOf(d, it.id) or {}) do
+    if b.how == "s" then
+      local s = Q[it.id] and Q[it.id][F.START]
+      return s and s[1] == "i" and type(s[6]) == "string" and s[6] ~= "" and s[6] or "보스 드롭"
+    end
+  end
+  return nil
+end
+-- 둘째 줄 앞머리 "시작 아이템 「이름」" ([보스별] 보기에서만: BossList가 it.starter를 채움)
+local function StarterText(it) return it.starter and ("시작 아이템 「" .. it.starter .. "」") or nil end
+
 -- (0.46.0) 이 퀘스트를 끝내면 열리는 퀘스트 (다음 칸·선행 칸을 거꾸로 본 표, 처음 부를 때 한 번 만듦)
 local follow
 local function FollowersOf(id)
@@ -980,6 +995,7 @@ local function BossList(d, rows)
   local groups, none = {}, {}
   for _, bl in ipairs(blocks) do
     local bs = RowBosses(d, bl[1])
+    bl[1].starter = StarterOf(d, bl[1]) -- (0.94.0)
     if bs then
       local g = groups[bs[1].i]
       if not g then g = {} groups[bs[1].i] = g end
@@ -1156,7 +1172,9 @@ local function LayoutQuestRow(row, it, level, dkey, d)
   local miss = d and Missable(it, d)
   -- (0.47.0) 보상이 내 추천 장비면 둘째 줄 앞에 초록 "추천 보상" (던전 준비와 장비를 같이 챙기는 퀘스트)
   local rb = not done and not it.view and BestReward(it.id)
-  row.sub:SetText((rb and (Hex(S.INK.good) .. "추천 보상 " .. rb.slot .. "|r · ") or "")
+  local st = StarterText(it) -- (0.94.0) 보스별 보기: 보스가 떨어뜨리는 시작 아이템 (청록 글자)
+  row.sub:SetText((st and (Hex(S.T.accentText) .. st .. "|r · ") or "")
+    .. (rb and (Hex(S.INK.good) .. "추천 보상 " .. rb.slot .. "|r · ") or "")
     .. (miss and (Hex(S.INK.warn) .. "놓치기 쉬움|r · ") or "") .. SubText(it))
   Shown(row.sub, not done)
   row.sub3:SetText(third or "")
@@ -2054,7 +2072,7 @@ function API.Snapshot(d)
     or total > 0 and "이 필터에 맞는 퀘스트가 없습니다." or "이 던전에서 내가 받을 퀘스트가 없습니다.") or nil
   return o
 end
--- 퀘스트 줄 글: 제목, 둘째 줄(추천 보상·놓치기 쉬움 앞머리 + 받는 곳·레벨 + 연계·선행), 상태 알약 { 글, 색(INK) } 또는 nil
+-- 퀘스트 줄 글: 제목, 둘째 줄(시작 아이템·추천 보상·놓치기 쉬움 앞머리 + 받는 곳·레벨 + 연계·선행), 상태 알약 { 글, 색(INK) } 또는 nil
 function API.RowText(it, d, level)
   d = d or SelD()
   level = level or API.Level()
@@ -2062,6 +2080,7 @@ function API.RowText(it, d, level)
   local title = (it.child and ("ㄴ " .. it.num:gsub("^%d+_", "") .. "단계  ") or "") .. QTitle(it.id)
   local parts = {}
   local rb = not done and not it.view and BestReward(it.id)
+  parts[1] = StarterText(it) -- (0.94.0) 보스별 보기에서만
   if rb then parts[#parts + 1] = "추천 보상 " .. rb.slot end
   if d and Missable(it, d) then parts[#parts + 1] = "놓치기 쉬움" end
   if not done then parts[#parts + 1] = SubText(it) end
