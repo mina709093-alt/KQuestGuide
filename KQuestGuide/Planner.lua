@@ -412,6 +412,9 @@ function K.LinePlan(ctx)
   local fresh
   -- 경로를 벗어남: 지난 첫 목적지보다 지금 갈 수 있는 가장 가까운 곳이 STRAY야드 넘게 가까움
   local stray = kept and kept[1] and greedy[1] and kept[1] ~= greedy[1] and (D(0, kept[1]) > D(0, greedy[1]) + P.STRAY)
+  local ck, cf, k1, g1   -- (0.95.1) 진행 기록용: 지난 순서·새 경로 비용, 지난·새 첫 지점까지 거리 (야드)
+  if kept and kept[1] then k1 = D(0, kept[1]) end
+  if greedy[1] then g1 = D(0, greedy[1]) end
   if kept and not stray then
     -- 지난 순서에서 시작해 고친 길과, 처음부터 만든 길 중 짧은 것 (처음부터는 가까운 순서가 더 짧을 때만 고쳐 봄)
     fresh = Improve(Copy(kept), D, passes)
@@ -419,7 +422,7 @@ function K.LinePlan(ctx)
       local g2 = Improve(greedy, D, passes)
       if Cost(g2, D) < Cost(fresh, D) then fresh = g2 end
     end
-    local ck, cf = Cost(kept, D), Cost(fresh, D)
+    ck, cf = Cost(kept, D), Cost(fresh, D)
     if cf < ck * P.KEEP_RATIO then
       how = "better"
     else
@@ -435,7 +438,9 @@ function K.LinePlan(ctx)
   local keys = {}
   for i, n in ipairs(final) do keys[i] = n.key end
   P.last = { m = m, order = keys }
-  P.stats = { nodes = #nodes, hard = #hardNodes, cost = Cost(final, D), how = how }
+  local function Yd(v) return type(v) == "number" and math.floor(v + 0.5) or nil end
+  P.stats = { nodes = #nodes, hard = #hardNodes, cost = Cost(final, D), how = how,
+    ck = Yd(ck), cf = Yd(cf), k1 = Yd(k1), g1 = Yd(g1) }
 
   -- 어려운 것만 있는 NPC는 끝에서 가까운 순서로
   local tail, cur = {}, final[#final]

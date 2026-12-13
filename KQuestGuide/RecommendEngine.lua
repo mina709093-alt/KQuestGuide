@@ -166,6 +166,8 @@ local function ContinentOf(m)
   return nil
 end
 
+RE.ContinentOf = ContinentOf
+
 local function Planned()
   local FL = K.Flow
   if type(FL) ~= "table" or type(FL.Planned) ~= "function" then return {} end
@@ -275,6 +277,17 @@ local STATUS_TEXT = {
 }
 RE.STATUS_TEXT = STATUS_TEXT
 
+-- (0.95.0) 책 수집 진행 한 줄 (KQG.BookAPI, BookAlert.lua). 없으면 nil
+function RE.BookReason()
+  local A = K.BookAPI
+  local p = type(A) == "table" and Call(A.Progress)
+  if type(p) ~= "table" or not p.next then return nil end
+  local done = string.format(" (반납 %d / %d권)", p.turned, p.total)
+  if p.need > 0 then return string.format("다음 보상까지 %d권", p.need) .. done end
+  if p.ready then return string.format("%d권을 채워 보상을 받을 수 있습니다(추정)", p.next.books) .. done end
+  return string.format("%d권을 채웠습니다. 보상은 %d레벨부터 받습니다", p.next.books, p.next.req) .. done
+end
+
 -- 항목 하나 평가. 돌려줌:
 --   { e, grade, status, reasons = { 글 }, value("high" "mid" "none" "pending"), near(1 계획 2 같은 지도 3 같은 대륙 4 먼 곳 5 모름),
 --     need(수락 레벨까지 모자란 레벨), cur(지금 단계 퀘스트), bag = BagValue, gear = GearValue, cond = { 글 }, startMap }
@@ -325,6 +338,12 @@ function RE.Evaluate(e, snap)
     elseif not have or have < (e.skill[2] or 0) then
       if ev.status == "ok" then ev.status = "skill" end
     end
+  end
+
+  -- (0.95.0) 책 수집(도서관의 친구): 다음 보상까지 남은 권수를 첫 이유로
+  if e.books then
+    local t = RE.BookReason()
+    if t then why(t) end
   end
 
   -- 3) 가치

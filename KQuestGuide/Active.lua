@@ -179,6 +179,7 @@ end
 
 -- 계획(steps)에 Active를 적용합니다. 돌려줌: 새 steps, pinned를 풀어야 하는지
 function K.ActiveApply(steps, pinned)
+  A.nearFirst = false   -- (0.95.1) 이번에 근처 제출을 고정 단계보다 앞에 뒀는지 (진행 기록 g 줄 rule "anear")
   local d = DB()
   if not d or type(steps) ~= "table" then return steps end
   if d.activeHold == false then
@@ -309,6 +310,7 @@ function K.ActiveApply(steps, pinned)
     end
     rest = keep
   end
+  A.nearFirst = #near > 0
   local out = {}
   for _, g in ipairs(near) do out[#out + 1] = g end
   for _, g in ipairs(mine) do out[#out + 1] = g end

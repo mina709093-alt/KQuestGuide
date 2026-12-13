@@ -355,6 +355,7 @@ local function BuildIndex()
     if r[F.BCFOR] then AddNext(id, r[F.BCFOR]) end
   end
   chainCache = {}
+  if KQG.FamilyReset then KQG.FamilyReset() end   -- (0.95.1) 같은 계열 색인도 다시 (데이터가 바뀌었을 수 있음)
 end
 
 -- 레벨링 엔진 -------------------------------------------------------------------
@@ -400,6 +401,8 @@ local function Basic(id, level)
   if not r then return false end
   if db.skipped[id] or (KQG.autoSkip and KQG.autoSkip[id]) then return false end   -- (0.57.1) 자동 건너뛰기는 이번 접속 동안만
   if DoneC(id) or inLog[id] then return false end
+  -- (0.95.1) 같은 계열(이름·시작 NPC가 같고 번호만 다른 퀘스트)을 들고 있으면 게임이 주지 않음 (Guide.SiblingHeld)
+  if KQG.SiblingHeld and KQG.SiblingHeld(id) then return false end
   if (r[F.MIN] or 0) > level then return false end
   if r[F.MAXLVL] and level > r[F.MAXLVL] then return false end
   if r[F.FLAGS] and math.floor(r[F.FLAGS]) % 2 == 1 then return false end
@@ -456,6 +459,52 @@ function Guide.Travel(noSPF)
 end
 Guide.ACCEPT_ABOVE = 8    -- 퀘스트 레벨이 내 레벨보다 이만큼 넘게 높으면 아직 수락 안내에 넣지 않음
 Guide.HARD_ABOVE = 5      -- 내 레벨보다 이만큼 이상 높으면 어려운 퀘스트(계획에서 뒤로 미루거나 보류)
+
+-- (0.95.1) 같은 계열 퀘스트: 이름과 시작(NPC·물건·오브젝트 번호)이 같고 퀘스트 번호만 다른 것
+--   (전장 레벨 구간판 8374/8393/8394…, 8399/8400/8401… 등). 하나를 들고 있으면 게임이 다른 것을 주지 않는데
+--   데이터에 배타(F.EXCL)가 없어 "안 받음"으로 보고 다시 받으러 보냈습니다
+--   (진행 기록 2026-12-10·12-13: 8374 보유 중 8393 수락 안내 → NPC 앞에서 notoffered 반복, research/quest_guide_state).
+--   판단은 여전히 퀘스트 번호로 하고, 이름은 같은 계열을 찾는 데만 씁니다.
+Guide.famKey = nil   -- [퀘스트] = 계열 key (처음 쓸 때 만듦, BuildIndex 때 비움)
+Guide.famOf = nil    -- [계열 key] = { 퀘스트, ... } (2개 이상인 계열만)
+Guide.sibTold = {}   -- 이번 접속에서 진행 기록(h 줄)에 남긴 퀘스트
+function Guide.FamilyBuild()
+  local keyOf, all = {}, {}
+  for qid, r in pairs(Q) do
+    local s, nm = r[F.START], r[F.NAME]
+    if type(nm) == "string" and nm ~= "" and type(s) == "table" and s[2] ~= nil then
+      local k = nm .. "\1" .. tostring(s[1]) .. ":" .. tostring(s[2])
+      keyOf[qid] = k
+      local t = all[k]
+      if t then t[#t + 1] = qid else all[k] = { qid } end
+    end
+  end
+  local fam = {}
+  for k, t in pairs(all) do
+    if #t > 1 then
+      table.sort(t)
+      fam[k] = t
+    end
+  end
+  Guide.famKey, Guide.famOf = keyOf, fam
+end
+-- 같은 계열 중 지금 퀘스트 목록에 있는 다른 퀘스트 번호 (없으면 nil)
+function Guide.SiblingHeld(id)
+  if not Guide.famOf then Guide.FamilyBuild() end
+  local k = Guide.famKey[id]
+  local t = k and Guide.famOf[k]
+  if not t then return nil end
+  for _, other in ipairs(t) do
+    if other ~= id and inLog[other] then return other end
+  end
+  return nil
+end
+-- 같은 계열 퀘스트 목록 (자기 포함, 계열이 없으면 nil)
+function Guide.Family(id)
+  if not Guide.famOf then Guide.FamilyBuild() end
+  local k = Guide.famKey[id]
+  return k and Guide.famOf[k] or nil
+end
 
 -- (0.58.0) 대륙 지도인지. 배·비행 중에 접속하면 GetBestMapForUnit이 대륙 지도를 줄 수 있는데,
 --   대륙에는 이 지역 퀘스트 자료가 없어 제출 단계만 남고 수락 안내가 사라집니다. 기준 지역으로 잡지 않습니다.
@@ -1364,8 +1413,37 @@ local function StateOf(g)
   return st
 end
 
+-- (0.95.1) 추천 지역 자동 전환 조건: 지나가는 길(비행·경유 도시)에 기준이 바뀌어 가던 목적지를 버리던 문제
+--   (진행 기록 2026-12-13 13:42: 가시덤불로 가던 중 스톰윈드 경유 → 스톰윈드 퀘스트로 바뀜).
+--   바로 바꿈: 지난 안내 목적지(맨 앞 단계·특별 안내)가 이 지역일 때.
+--   그 밖에는 비행 중이 아니고 이 지역에 AUTO_STAY초 넘게 계속 머물렀을 때만. 기다리는 동안 한 번 다시 계산을 예약합니다.
+Guide.AUTO_STAY = 60
+Guide.autoAt = nil      -- { map = 지도, t = 처음 본 시각 }
+function Guide.AutoReady(m)
+  local g1 = forced or steps[1]
+  if g1 and g1.map == m then Guide.autoAt = nil return true end
+  local now = GetTime and GetTime() or 0
+  local onTaxi = false
+  if type(UnitOnTaxi) == "function" then
+    local ok, v = pcall(UnitOnTaxi, "player")
+    onTaxi = ok and v == true
+  end
+  if onTaxi then Guide.autoAt = nil return false end
+  local a = Guide.autoAt
+  if not a or a.map ~= m then
+    Guide.autoAt = { map = m, t = now }
+    if C_Timer and C_Timer.After then
+      C_Timer.After(Guide.AUTO_STAY + 1, function() dirty = true end)
+    end
+    return false
+  end
+  if now - a.t >= Guide.AUTO_STAY then Guide.autoAt = nil return true end
+  return false
+end
+
 local function Compute()
   lastCompute = GetTime and GetTime() or 0
+  Guide.lastSrc, Guide.src = Guide.src, nil   -- (0.95.1) 진행 기록 g 줄 src: 이번 계산을 부른 마지막 이벤트
   local t0 = debugprofilestop and debugprofilestop()   -- (0.39.0) /kqg debug 계산 시간
   dirty = false
   doneCache = {}
@@ -1393,7 +1471,7 @@ local function Compute()
   end
   -- (0.28.0) 이동을 추천한 지역에 도착하면 그 지역을 새 기준으로 삼는다 (파티 퀘스트 중에는 파티 기능이 정함)
   if anchorMap and m and m ~= anchorMap and Guide.autoTargets[m] and db.autoAnchor ~= false
-    and not (KQG.PartyActive and KQG.PartyActive()) then
+    and not (KQG.PartyActive and KQG.PartyActive()) and Guide.AutoReady(m) then
     anchorMap = m
     Guide.anchorWhy = "auto"
     Guide.autoTargets = {}
@@ -1643,7 +1721,7 @@ local function Compute()
   end
   local early = steps
   BuildPlan(level, m)
-  if steps == early then ScoreList() end
+  if steps == early then ScoreList() Guide.rule = "score" else Guide.rule = "plan" end
   -- 이번에 이동을 추천한 지역 (파티원 단계로 바꾸기 전, 내 계산 기준)
   Guide.autoTargets = Guide.CollectAutoTargets(steps, planMode, levelZone, suggestions)
   if KQG.PartyFollowSteps then
@@ -1656,19 +1734,22 @@ local function Compute()
         end
       end
       -- (0.33.0) 공동 계획: 기준 파티원의 순서를 따르되, 기준에게 없는 내 단계도 남김 (Party.lua PartyMerge)
+      local k0 = steps[1] and steps[1].key
       steps = KQG.PartyMerge and KQG.PartyMerge(steps, fs) or fs
       planDeferred = {}
+      if (steps[1] and steps[1].key) ~= k0 then Guide.rule = "party" end
     end
   end
   -- (0.34.5) 이미 받았거나 끝낸 퀘스트는 수락 단계에서 뺍니다. 공유로 받았거나(수락 창을 거치지 않음),
   -- 파티 기준 파티원의 단계가 늦게 왔을 때 받은 퀘스트를 계속 "수락"으로 안내하던 문제.
   do
+    local k0 = steps[1] and steps[1].key
     local kept = {}
     for _, g in ipairs(steps) do
       if g.kind == "accept" and type(g.quests) == "table" then
         local left = {}
         for _, id in ipairs(g.quests) do
-          if not inLog[id] and not DoneC(id) then left[#left + 1] = id end
+          if not inLog[id] and not DoneC(id) and not Guide.SiblingHeld(id) then left[#left + 1] = id end
         end
         if #left > 0 then
           if #left < #g.quests then g.quests = left end
@@ -1684,6 +1765,7 @@ local function Compute()
       local okO, fo = pcall(KQG.FullOrder, steps)
       if okO and type(fo) == "table" then steps = fo end
     end
+    if (steps[1] and steps[1].key) ~= k0 then Guide.rule = "filter" end
   end
   if KQG.PartyNeed then
     for _, g in ipairs(steps) do
@@ -1697,15 +1779,20 @@ local function Compute()
       if g.key == pinned then
         table.remove(steps, i)
         table.insert(steps, 1, g)
+        if i > 1 then Guide.rule = "pin" end
         break
       end
     end
   end
   -- (0.56.0) 진행 고정: 지금 안내 중인 퀘스트의 단계를 맨 앞에 (경로 계산·파티원 순서로 바뀌지 않게, Active.lua)
   if KQG.ActiveApply then
+    local k0 = steps[1] and steps[1].key
     local okA, sA, unpin = pcall(KQG.ActiveApply, steps, pinned)
     if okA and type(sA) == "table" then
       steps = sA
+      if (steps[1] and steps[1].key) ~= k0 then
+        Guide.rule = (KQG.Active and KQG.Active.nearFirst) and "anear" or "act"
+      end
       if unpin then pinned = nil end
     elseif not okA and ReportBug then
       ReportBug("고정", tostring(sA), "")
@@ -3359,6 +3446,7 @@ ev:SetScript("OnEvent", function(_, e)
     -- (0.46.1) 접속할 때마다 뜨던 "로드됨" 안내는 뺌(업데이트·문제가 있을 때만 알림, 2026-11-29 사용자 결정)
     frame:Show()
   end
+  Guide.src = e   -- (0.95.1) 진행 기록 g 줄 src
   dirty = true
 end)
 
@@ -3491,7 +3579,20 @@ KQG.RaceBit = function() return playerRaceBit end
 KQG.ClassBit = function() return playerClassBit end
 KQG.Print = Print
 KQG.ReadLog = function() ReadLog() end
-KQG.MarkDirty = function() dirty = true end   -- (0.55.0) ObjState.lua 목표 이벤트
+KQG.MarkDirty = function() Guide.src = Guide.src or "mark" dirty = true end   -- (0.55.0) ObjState.lua 목표 이벤트
+-- (0.95.1) 같은 계열 퀘스트 (Guide.SiblingHeld). 처음 본 퀘스트는 진행 기록 h 줄(q, by=들고 있는 퀘스트)
+KQG.SiblingHeld = function(id)
+  local held = Guide.SiblingHeld(id)
+  if held and not Guide.sibTold[id] then
+    Guide.sibTold[id] = true
+    if KQG.Trace and KQG.Trace.Add then pcall(KQG.Trace.Add, { k = "h", q = id, by = held }, true) end
+  end
+  return held
+end
+KQG.Family = function(id) return Guide.Family(id) end
+KQG.FamilyReset = function() Guide.famKey, Guide.famOf = nil, nil end
+-- (0.95.1) 진행 기록 g 줄: 이번 계산을 부른 이벤트(src)와 맨 앞 단계를 정한 단계(rule)
+KQG.GuideWhy = function() return Guide.lastSrc, Guide.rule end
 KQG.RebuildIndex = function() doneCache = {} BuildIndex() dirty = true end
 -- 회색·연계 판정 (Cleanup.lua에서 씀)
 KQG.GrayRange = function() return GrayRange() end

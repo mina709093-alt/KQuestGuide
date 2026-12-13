@@ -26,6 +26,7 @@
 --     src = 근거 글, hard = "group"(파티 필요) "dungeon" "raid" "event"(기간 한정) → 조건부 추천,
 --     val = "high"/"mid"(가방이 아닌 항목의 가치. 없으면 분류 기본값), small = true(12칸 미만 가방: 내 가장 작은 가방보다 2칸 이상 클 때만),
 --     pre = { 번호, ... }(연계 밖 선행), rep = { 평판 번호, 최소 값 }, skill = { 전문기술 번호, 최소 숙련 },
+--     (0.95.0) title = 화면 이름(없으면 마지막 단계 퀘스트 이름), side = "A"/"H"(그 진영에게만 보임), books = true(책 수집: 남은 권수를 이유로),
 --     보상 칸: bt = "quiver"/"ammo"/"soul"(일반 가방이 아닌 가방: 같은 종류끼리 비교), conflict = true(자료끼리 다름 → 조건부) }
 --   steps에 쓴 퀘스트는 아래 D.quests에도 한 줄씩 넣습니다:
 --     [번호] = { 영어 이름, 퀘스트 레벨, 수락 레벨, 종족 마스크, 직업 마스크, 지역 번호 }
@@ -147,6 +148,16 @@ D.list = {
     why = "40레벨 첫 탈것(질풍걸음)을 받는 퀘스트입니다." },
 
   -- 콘텐츠 준비: 열쇠·입장 -----------------------------------------------
+  -- (0.95.0) 책 수집: 책 목록·위치·진행은 모험 › 추천 [책 수집] 화면(BookData.lua·BookAlert.lua). 여기는 보상 단계만
+  --   4단계(84394)는 호드 시작 자료가 없어 호드 항목은 3단계까지
+  { key = "library", cat = "content", title = "도서관의 친구", books = true, tags = { "Forever 신규" },
+    steps = { 78150, 79536, 82208, 84394 }, src = "QuestieDB 1.1.14 · method.gg · warcraft.wiki.gg",
+    why = "여러 지역에 흩어진 책을 주워 사서에게 내면 10 · 20 · 25 · 35권째에 목걸이·반지 같은 보상을 받습니다.",
+    note = "반납한 권수는 게임 서버가 세므로 남은 권수는 추정입니다. 35권 보상은 자료가 한 곳뿐이라 게임에서 확인이 필요합니다." },
+  { key = "libraryH", cat = "content", side = "H", title = "도서관의 친구", books = true, tags = { "Forever 신규" },
+    steps = { 78150, 79536, 82208 }, src = "QuestieDB 1.1.14 · method.gg",
+    why = "여러 지역에 흩어진 책을 주워 사서에게 내면 10 · 20 · 25권째에 목걸이·반지 같은 보상을 받습니다.",
+    note = "반납한 권수는 게임 서버가 세므로 남은 권수는 추정입니다. 35권 보상은 호드가 어디서 받는지 자료가 없어 넣지 않았습니다." },
   { key = "brdkey", hard = "dungeon", cat = "content", tags = { "열쇠" },
     steps = { 3801, 3802 },
     rewards = { { item = 11000 } },
@@ -439,6 +450,10 @@ D.quests = {
   [79007] = { "... and that note you found", 22, 14, 8589934770, nil, 17 },
   [79008] = { "... and that note you found", 22, 14, 4294967373, nil, 40 },
   [79192] = { "Stepping Stones", 24, 14, nil, nil, 17 },
+  [78150] = { "Friend of the Library", 20, 1, nil, nil, nil },
+  [79536] = { "Greater Friend of the Library", 35, 20, nil, nil, nil },
+  [82208] = { "Greater Friend of the Library", 45, 35, nil, nil, nil },
+  [84394] = { "Greater Friend of the Library", 58, 50, 4294967373, nil, nil },
   [79974] = { "Wet Job", 32, 14, nil, nil, 406 },
   [79975] = { "Eagle's Fist", 32, 14, nil, nil, 146 },
   [79976] = { "This Must Be The Place", 32, 14, nil, nil, 1857 },

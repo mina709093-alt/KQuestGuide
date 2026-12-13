@@ -21,6 +21,13 @@
 --                        "set" 다른 기능(파티 등)이 정함
 --   (0.58.0) k 건너뜀     q, why("manual" 직접 · "nodialog" 대화창이 열리지 않음 · "notoffered" NPC는 있는데 퀘스트 없음)
 --   (0.58.0) a의 ps=1    받는 순간 다시 계산되어 수락 단계가 빠졌을 때, 직전(2초 안) 계획에서 찾은 pl
+--   (0.95.1) g 줄에 더 붙는 칸 (안내가 왜 바뀌었는지, research/quest_guide_state):
+--                   old(바로 전 첫 단계 요약), src(이번 계산을 부른 마지막 게임 이벤트, 없으면 다른 기능),
+--                   rule(맨 앞을 정한 단계: plan 경로 계획 · score 예전 점수 · party 파티원 순서 · filter 수락 정리·목록 가득 ·
+--                        pin 직접 고름 · act 진행 고정 · anear 근처 제출을 고정보다 앞),
+--                   ck·cf(경로 계획 kept·better 때 지난 순서·새 경로 비용, 야드), k1·g1(지난·가장 가까운 첫 지점까지 야드),
+--                   pt(파티 퀘스트 중이면 1)
+--   (0.95.1) h 같은 계열 보유  q(수락 안내에서 뺀 퀘스트), by(들고 있는 같은 이름·같은 NPC 퀘스트). 접속마다 퀘스트당 한 번
 --   위치가 있는 기록에는 모두 그때 내 위치 m·x·y가 붙습니다(읽을 수 없으면 없음).
 -- 크기: 캐릭터마다 최대 MAX_EV개. 넘으면 오래된 것부터 CUT개를 지우고 dropped에 셉니다.
 -- 끄기·켜기·지우기: /kqg 동선기록 끄기 · 켜기 · 지우기 (기본 켜짐, db.trace.on == false면 꺼짐)
@@ -186,8 +193,21 @@ function TR.CheckGuide()
   local s1 = StepOf(st[1])
   local sig = s1 and Short(s1) or "none"
   if sig == lastSig then return end
+  local old = lastSig
   lastSig = sig
   local e = { k = "g" }
+  if type(old) == "string" then e.old = old end   -- (0.95.1)
+  if K.GuideWhy then
+    local okW, src, rule = pcall(K.GuideWhy)
+    if okW then
+      if type(src) == "string" then e.src = src end
+      if type(rule) == "string" then e.rule = rule end
+    end
+  end
+  if K.PartyActive then
+    local okP, pa = pcall(K.PartyActive)
+    if okP and pa then e.pt = 1 end
+  end
   if s1 then
     e.kind, e.q, e.tm, e.tx, e.ty, e.nm = s1.kind, s1.q, s1.tm, s1.tx, s1.ty, s1.nm
   else
@@ -204,7 +224,10 @@ function TR.CheckGuide()
     if ok and type(aq) == "number" then e.aq = aq end
   end
   local ps = K.Planner and K.Planner.stats
-  if type(ps) == "table" and ps.how then e.how = ps.how end
+  if type(ps) == "table" and ps.how then
+    e.how = ps.how
+    e.ck, e.cf, e.k1, e.g1 = Num(ps.ck), Num(ps.cf), Num(ps.k1), Num(ps.g1)   -- (0.95.1)
+  end
   TR.Add(e, true)
 end
 
@@ -254,6 +277,10 @@ end
 --   KQGDB.notOffered["이름-서버"][번호] = { n = 횟수, lv = 그때 레벨 } (없으면 만듦). 같은 레벨에서 2번 이상이면
 --   다음 접속 때부터 처음부터 건너뜀(KQG.autoSkip, 저장 안 함)으로 둡니다. 레벨이 바뀌면 기록을 지우고 다시 봅니다.
 local NOTOFF_MAX = 2
+-- (0.95.1) 레벨이 이만큼 오르기 전에는 기록을 지우지 않습니다. 예전에는 레벨이 1만 바뀌어도 지워서,
+--   같은 NPC에게 같은 퀘스트를 레벨마다 다시 받으러 갔습니다(진행 기록 2026-12-10 lv31, 12-13 lv35).
+--   같은 계열 퀘스트를 제출·포기하면(그 때문에 안 줬을 수 있음) 그 계열 기록은 바로 지웁니다(TR.OnTurnIn·OnRemoved).
+TR.NOTOFF_LV = 5
 local function NotOffStore()
   local d = K.DB and K.DB()
   if type(d) ~= "table" then return nil end
@@ -271,7 +298,8 @@ local function CountNotOffered(ids)
     q = Num(q)
     if q then
       local rec = c[q]
-      if type(rec) == "table" and rec.lv == lv then rec.n = (Num(rec.n) or 0) + 1
+      local rl = type(rec) == "table" and Num(rec.lv) or nil
+      if rl and lv and lv >= rl and lv - rl < TR.NOTOFF_LV then rec.n = (Num(rec.n) or 0) + 1 rec.lv = lv
       else c[q] = { n = 1, lv = lv } end
     end
   end
@@ -285,7 +313,8 @@ function TR.ApplyNotOffered()
   K.autoSkip = K.autoSkip or {}
   local any = false
   for q, rec in pairs(c) do
-    if type(rec) ~= "table" or rec.lv ~= lv or (K.IsDone and K.IsDone(q)) then
+    local rl = type(rec) == "table" and Num(rec.lv) or nil
+    if not rl or not lv or lv < rl or lv - rl >= TR.NOTOFF_LV or (K.IsDone and K.IsDone(q)) then
       c[q] = nil
     elseif (Num(rec.n) or 0) >= NOTOFF_MAX then
       K.autoSkip[q] = true
@@ -409,9 +438,24 @@ function TR.OnAccept(q)
   failSeen[q] = nil
 end
 
+-- (0.95.1) 같은 계열 퀘스트를 제출·포기하면 그 계열의 "NPC가 안 줌" 기록과 이번 접속 건너뜀을 지움
+function TR.ForgetFamily(q)
+  local fam = K.Family and K.Family(q)
+  if type(fam) ~= "table" then return end
+  local d = K.DB and K.DB()
+  local c = type(d) == "table" and type(d.notOffered) == "table" and d.notOffered[CharKey()] or nil
+  for _, x in ipairs(fam) do
+    if x ~= q then
+      if type(c) == "table" then c[x] = nil end
+      if type(K.autoSkip) == "table" then K.autoSkip[x] = nil end
+    end
+  end
+end
+
 function TR.OnTurnIn(q)
   q = Num(q)
   if not q or q == 0 then return end
+  pcall(TR.ForgetFamily, q)
   turnedAt[q] = Now()
   TR.Add({ k = "t", q = q }, true)
   objCache[q] = nil
@@ -420,6 +464,7 @@ end
 function TR.OnRemoved(q)
   q = Num(q)
   if not q or q == 0 then return end
+  pcall(TR.ForgetFamily, q)
   local function Judge()
     local at = turnedAt[q]
     if at and Now() - at <= TR.DROP_WAIT + 1 then return end

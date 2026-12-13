@@ -71,6 +71,7 @@ end
 -- 이 항목을 지금 캐릭터에게 보여 줄지
 local function EntryOK(e)
   if type(e) ~= "table" or type(e.steps) ~= "table" or #e.steps == 0 then return false end
+  if e.side and KQG.Faction and e.side ~= KQG.Faction() then return false end
   if e.classes then
     local mine, hit = MyClassFile(), false
     for _, c in ipairs(e.classes) do if c == mine then hit = true end end
@@ -301,6 +302,8 @@ local function Spot(id, which)
   local r = Q and Q[id]
   local s = r and r[which == "start" and F.START or F.END]
   if type(s) == "table" then return s, false end
+  local bs = KQG.BookGuide and KQG.BookGuide.TierSpot(id)   -- (0.95.0) 도서관의 친구: 내 진영 사서
+  if bs then return bs, false end
   local qdb = QDB()
   if qdb then
     local u = QuestieUnit(QGet(qdb.QueryQuestSingle, id, which == "start" and "startedBy" or "finishedBy"))
@@ -405,6 +408,7 @@ local function RewardShort(e)
 end
 
 local function EntryTitle(e)
+  if e.title then return e.title end
   local last = StepPick(e.steps[#e.steps])
   return (QTitle(last[1] or 0))
 end

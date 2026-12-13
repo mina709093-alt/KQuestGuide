@@ -831,3 +831,85 @@ K.BookCommand = function(arg)
     Help()
   end
 end
+
+-- (0.95.0) 읽기 전용 공개 함수 K.BookAPI (책 수집 화면·추천 엔진·BookGuide.lua가 씀) -------------
+--   수집 상태의 기준은 이 파일 하나입니다. 다른 곳은 판정을 따로 만들지 않고 이 함수만 부릅니다(새 저장 자료 없음).
+--   Books()    책 단위 목록: 같은 책(BookKey)의 지점을 묶음
+--              { key, item, itemName, book, quest, lv60, doubt, tier, trust, user(직접 기록한 책이면 true), idx, spots = { 지점, ... } }
+--   State(책)  "turned" 반납 완료 / "owned", "가방"|"은행"|"은행(기록)" / "seen" 가방·은행에서 본 기록만 있음 /
+--              "marked" 직접 완료로 표시 / "doubt" 확인 필요 / "none" 미수집.  "이 지점 무시"는 알림 설정이라 보지 않습니다
+--   Progress() { total, turned, owned, seen, marked, left, doubt, tiers = { { quest, books, done, side, check, ... } }, next, need, ready, allDone }
+--              total은 반납 퀘스트가 있는 책 수(확인 필요한 책 제외), next는 아직 안 받은 다음 보상 단계, need는 그 단계까지 남은 권수(추정),
+--              ready는 권수와 레벨이 되어 사서에게 보상을 받을 수 있을 것으로 보임, allDone은 책과 보상을 모두 마침
+local function ApiBooks()
+  local out, byKey = {}, {}
+  for _, s in ipairs(AllSpots()) do
+    if s.item or s.itemName or s.book then
+      local key = BookKey(s)
+      local b = byKey[key]
+      if not b then
+        b = { key = key, item = s.item, itemName = s.itemName, book = s.book, user = s.src == "user" or nil, idx = #out + 1, spots = {} }
+        byKey[key] = b
+        out[#out + 1] = b
+      end
+      b.quest = b.quest or s.quest
+      b.lv60 = b.lv60 or s.lv60
+      b.doubt = b.doubt or s.doubt
+      b.tier = b.tier or (Num(s.row.tier) and s.row.tier or nil)
+      b.trust = b.trust or (Str(s.row.trust) and s.row.trust or nil)
+      b.spots[#b.spots + 1] = s
+    end
+  end
+  return out
+end
+
+local function ApiState(b)
+  local c = Char()
+  if not (c and type(b) == "table") then return "none" end
+  if QuestDone(b) then return "turned" end
+  local where = Owned(b, c)
+  if where then return "owned", where end
+  for _, s in ipairs(b.spots or {}) do
+    local d = DoneOf(c, s)
+    if d then return d == "auto" and "seen" or "marked" end
+  end
+  if b.doubt then return "doubt" end
+  return "none"
+end
+
+local function ApiProgress()
+  local p = { total = 0, turned = 0, owned = 0, seen = 0, marked = 0, left = 0, doubt = 0, tiers = {} }
+  for _, b in ipairs(ApiBooks()) do
+    if b.quest then
+      local st = ApiState(b)
+      if b.doubt and (st == "doubt" or st == "marked") then
+        p.doubt = p.doubt + 1
+      else
+        p.total = p.total + 1
+        local k = st == "none" and "left" or st
+        p[k] = p[k] + 1
+      end
+    end
+  end
+  local side = K.Faction and K.Faction()
+  local open = false
+  for _, t in ipairs(type(K.BookTiers) == "table" and K.BookTiers or {}) do
+    local row = { quest = t.quest, books = t.books, req = t.req, at = t.at, side = t.side, check = t.check, done = QuestDone(t) }
+    row.other = t.side ~= nil and t.side ~= side or nil   -- 내 진영의 시작 NPC 자료가 없는 단계
+    p.tiers[#p.tiers + 1] = row
+    if not row.done and not row.other then
+      open = true
+      if not p.next then
+        p.next = row
+        p.need = math.max(0, row.books - p.turned)
+      end
+    end
+  end
+  local okL, lv = pcall(UnitLevel, "player")
+  if not okL or Secret(lv) or type(lv) ~= "number" then lv = 0 end
+  p.ready = p.next ~= nil and p.need == 0 and lv >= (p.next.req or 1)
+  p.allDone = p.total > 0 and p.turned == p.total and not open
+  return p
+end
+
+K.BookAPI = { Version = 1, Books = ApiBooks, State = ApiState, Progress = ApiProgress, Title = BookTitle, Where = WhereText, Memo = MemoText }

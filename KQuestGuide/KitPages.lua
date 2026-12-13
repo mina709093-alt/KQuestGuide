@@ -60,7 +60,7 @@ KP.Route = Route
 
 ---------------------------------------------------------------------------
 -- 모험 › 추천 (목록+상세형) — (0.93.0) 엔진 등급·이유 (RecommendEngine.lua, research/recommended_quest/ 승인 D-1~D-7)
---   도구줄: 등급 알약(전체/최우선/추천/조건부/향후/제외, 있을 때만 검증 대기·완료)
+--   도구줄: (0.95.0) 보기 알약 [추천 퀘스트 | 책 수집 N/M] + 등급 알약(전체/최우선/추천/조건부/향후/제외, 있을 때만 검증 대기·완료)
 --   목록: 제목 / 첫 이유 한 줄 / 추천 레벨 / 등급 알약. 정렬 = 등급 → 가치 → 진행 중 → 가까운 곳 → 레벨 여유 → 자료 순서
 --   상세: 등급·상태 알약, 값 표(상태·레벨·보상 "지금 N칸 → M칸"·꼬리표), 이유·조건·주의, 단계 목록(누르면 그 단계 길 안내),
 --         [길 안내] [관심 없음]/[다시 추천]
@@ -110,17 +110,211 @@ KP.RecState, KP.QState, KP.GradeColor = RecState, QState, GradeColor
 KP.REC_PILLS = { "all", "top", "rec", "cond", "later", "skip", "wait", "done" }
 
 local function RecBuild(parent, pg)
+  pg.view = "rec"   -- "rec" 추천 퀘스트 / "book" 책 수집 (0.95.0, 저장하지 않음)
   local Kt = Kit()
   local P = Kt.ListDetail(parent, {
     toolbar = true, listTitle = "추천 퀘스트", detailTitle = "자세히", ratio = 0.5,
     list = { twoLine = true, rightW = 54, empty = "이 등급에 지금 캐릭터가 할 추천 퀘스트가 없습니다.",
       onSelect = function(it)
+        if pg.view == "book" then
+          pg.bookSel = it.key ~= pg.bookSel and it.key or nil   -- 같은 줄을 다시 누르면 요약
+          return KP.BookRefresh(pg, true)
+        end
         local r = K.RecAPI.DB()
         if r then r.sel = it.key end
         KP.RecRefresh(pg, true)
       end },
   })
   pg.P = P
+end
+
+---------------------------------------------------------------------------
+-- 모험 › 추천의 [책 수집] 보기 (0.95.0, research/book_collection/ 승인 D-1~D-8)
+--   같은 목록+상세 틀을 그대로 씁니다. 수집 상태는 KQG.BookAPI(BookAlert.lua), 길 안내는 KQG.BookGuide(BookGuide.lua)만 부릅니다.
+--   목록: 미수집(내 레벨에 맞는 것 → 같은 지도 가까운 순 → 같은 대륙 → 낮은 레벨대) → 보유 → 기록만 → 직접 표시 → 확인 필요 → 반납 완료
+--   상세: 고른 책 / 고른 책이 없으면(같은 줄을 다시 누르면) 전체 요약과 보상 단계
+---------------------------------------------------------------------------
+local BOOK_ORDER = { none = 1, owned = 2, seen = 3, marked = 4, doubt = 5, turned = 6 }
+local function BookPill(st)
+  local T = Skin().T
+  if st == "owned" then return { "✓ 수집 · 반납 대기", T.gold } end
+  if st == "turned" then return { "✓ 반납 완료", T.success } end
+  if st == "seen" then return { "가방·은행에 없음", T.warning } end
+  if st == "marked" then return { "직접 표시", T.muted } end
+  if st == "doubt" then return { "확인 필요", T.warning } end
+  return { "미수집", T.muted }
+end
+local function TrustPill(b)
+  local T = Skin().T
+  if b.user then return { "직접 기록한 위치", T.info } end
+  if b.trust == "conflict" then return { "위치 자료 엇갈림", T.warning } end
+  if b.trust == "unverified" then return { "위치 미확인", T.warning } end
+  return { "위치 일부 확인", T.info }
+end
+KP.BookPill = BookPill
+
+local function BookApi() return type(K.BookAPI) == "table" and K.BookAPI or nil end
+local function BookProgress()
+  local A = BookApi()
+  local ok, p = pcall(function() return A.Progress() end)
+  return ok and type(p) == "table" and p or nil
+end
+
+-- 보기 알약 [추천 퀘스트 | 책 수집 N/M] (도구줄 맨 왼쪽)
+local function ViewPills()
+  local p = BookProgress()
+  return { { "view:rec", "추천 퀘스트" }, { "view:book", p and string.format("책 수집 %d/%d", p.turned, p.total) or "책 수집" } }
+end
+-- 보기 알약을 눌렀으면 보기를 바꾸고 true
+local function PickView(pg, key)
+  if key ~= "view:rec" and key ~= "view:book" then return false end
+  pg.view = key == "view:book" and "book" or "rec"
+  KP.RecRefresh(pg)
+  return true
+end
+
+local function BookIcon(item)
+  local f = C_Item and C_Item.GetItemIconByID
+  if type(f) == "function" and item then
+    local ok, icon = pcall(f, item)
+    if ok and icon then return icon end
+  end
+  return "Interface\\Icons\\INV_Misc_Book_09"
+end
+
+-- 보상 단계 한 줄
+local function TierLine(p, t)
+  local s = string.format("%d권: ", t.books)
+  if t.done then s = s .. "✓ 받음"
+  elseif t.other then s = s .. "확인 필요"
+  elseif p.next == t then
+    if p.need > 0 then s = s .. string.format("%d권 남음", p.need)
+    elseif p.ready then s = s .. "받을 수 있음(추정)"
+    else s = s .. string.format("%d레벨부터", t.req) end
+  else s = s .. string.format("수락 %d레벨", t.req) end
+  if t.check and not t.done then s = s .. " · " .. t.check end
+  return s
+end
+
+local function NpcText(n) return string.format("%s · %s %.1f, %.1f", n.name, n.zone, n.x, n.y) end
+
+function KP.BookRefresh(pg, keepOff)
+  local T = Skin().T
+  local P = pg.P
+  P.toolbar:SetPills(ViewPills(), "view:book", function(key) PickView(pg, key) end)
+  P.list.rightW = 36
+  local A, BG = BookApi(), K.BookGuide
+  local p = BookProgress()
+  if not (A and BG and p) then
+    P.listCard:SetTitle("책 수집")
+    P.list:SetEmpty("책 자료를 읽지 못했습니다. 게임을 완전히 다시 시작해 주세요.")
+    P.list:SetItems({})
+    P.detail:ShowItem({ empty = "책 자료가 없습니다." })
+    pg.count = 0
+    return
+  end
+  P.listCard:SetTitle(string.format("반납 %d / %d권", p.turned, p.total)
+    .. (p.next and (p.need > 0 and string.format(" · 다음 보상(%d권)까지 %d권", p.next.books, p.need)
+      or string.format(" · %d권 보상 %s", p.next.books, p.ready and "받을 차례" or (p.next.req .. "레벨부터"))) or ""))
+  P.list:SetEmpty("책 자료가 비어 있습니다.")
+  -- 목록
+  local here, cur = BG.Here(), BG.Current()
+  local rows, sel = {}, nil
+  for _, b in ipairs(A.Books()) do
+    local st, where = A.State(b)
+    local r = { b = b, st = st, where = where, rank = BG.Rank(b, here) }
+    rows[#rows + 1] = r
+    if b.key == pg.bookSel then sel = r end
+  end
+  table.sort(rows, function(x, y)
+    if x.st ~= y.st then return BOOK_ORDER[x.st] < BOOK_ORDER[y.st] end
+    if x.st == "none" and x.rank.fit ~= y.rank.fit then return x.rank.fit end
+    return BG.Closer(x.rank, y.rank, x.b.idx, y.b.idx)
+  end)
+  local items = {}
+  for _, r in ipairs(rows) do
+    local b, s = r.b, r.rank.spot or r.b.spots[1]
+    local now = b.key == cur
+    items[#items + 1] = { key = b.key, icon = BookIcon(b.item), title = A.Title(b),
+      sub = A.Where(s) .. (r.rank.dist and string.format(" · %d야드", r.rank.dist) or ""),
+      right = b.tier and ("Lv " .. b.tier) or nil, pill = BookPill(r.st),
+      dim = not now and (r.st == "turned" or r.st == "marked" or r.st == "doubt"), color = now and T.accentText or nil }
+  end
+  P.list.sel = sel and sel.b.key
+  P.list:SetItems(items, keepOff)
+  pg.count = #items
+  -- 단추: 반납은 낼 책이 있거나 보상을 받을 차례면 주 단추, 모두 끝났으면 누를 수 없음
+  local again = function() KP.BookRefresh(pg, true) end
+  local turnMain = not p.allDone and (p.owned > 0 or p.ready)
+  local buttons = {}
+  if sel and sel.rank.spot and sel.rank.near <= 3 then
+    buttons[#buttons + 1] = { sel.b.trust == "conflict" and "대략 위치 안내" or "위치 안내",
+      (sel.st == "none" and not turnMain) and "primary" or "secondary", function() BG.GoBook(sel.b) again() end, 100 }
+  end
+  if p.left > 0 then
+    buttons[#buttons + 1] = { "다음 미수집 책", (not turnMain and not (sel and sel.st == "none")) and "primary" or "secondary", function()
+      local b = BG.GoNext(pg.bookSel)
+      if b then pg.bookSel = b.key end
+      again()
+    end, 106 }
+  end
+  if p.allDone then
+    buttons[#buttons + 1] = { "모두 반납", "ghost", nil, 106 }
+  else
+    buttons[#buttons + 1] = { "반납하러 가기", turnMain and "primary" or "secondary", function() BG.TurnIn() again() end, 106 }
+  end
+  -- 상세: 요약
+  if not sel then
+    local lines = { "보상 단계 (남은 권수는 완료 기록으로 센 추정)" }
+    for _, t in ipairs(p.tiers) do lines[#lines + 1] = "• " .. TierLine(p, t) end
+    lines[#lines + 1] = "왼쪽에서 책을 고르면 위치와 메모가 나옵니다."
+    local kv = {
+      { "반납 완료", string.format("%d / %d권", p.turned, p.total), p.turned > 0 and T.success or nil },
+      { "반납 대기", p.owned .. "권", p.owned > 0 and T.gold or nil },
+      { "미수집", p.left .. "권" },
+    }
+    if p.seen + p.marked + p.doubt > 0 then
+      kv[#kv + 1] = { "그 밖", string.format("기록만 %d · 직접 표시 %d · 확인 필요 %d", p.seen, p.marked, p.doubt) }
+    end
+    P.detail:ShowItem({ title = "도서관 책 수집", sub = "책을 주워 사서에게 내는 한 번짜리 퀘스트 모음",
+      badges = p.allDone and { { "✓ 모두 반납", T.success } } or nil,
+      kv = kv, text = table.concat(lines, "\n"), buttons = buttons })
+    return
+  end
+  -- 상세: 책 한 권
+  local b, s = sel.b, sel.rank.spot or sel.b.spots[1]
+  local badges = { BookPill(sel.st), TrustPill(b) }
+  if b.key == cur then badges[#badges + 1] = { "안내 중", T.accentText } end
+  local near = ({ " (지금 지역)", " (같은 대륙)" })[sel.rank.near] or " (다른 지역)"
+  local kv = {
+    { "지역", (s.zone or (s.map and K.MapName and K.MapName(s.map)) or "?") .. near },
+    { "좌표", s.x and string.format("%.1f, %.1f%s", s.x, s.y, sel.rank.dist and string.format(" · %d야드", sel.rank.dist) or "") or "좌표 없음" },
+  }
+  local npc = b.quest and BG.Npc(b.lv60 and "lv60" or "lib")
+  if npc then kv[#kv + 1] = { "반납 NPC", NpcText(npc), npc.check and T.warning or nil } end
+  kv[#kv + 1] = { "번호", (b.quest and ("퀘스트 " .. b.quest) or "퀘스트 없음") .. (b.item and (" · 아이템 " .. b.item) or "") }
+  local lines = {}
+  if sel.st == "owned" then lines[#lines + 1] = "지금 " .. tostring(sel.where) .. "에 있습니다." end
+  if sel.st == "seen" then lines[#lines + 1] = "가방이나 은행에서 본 기록은 있지만 지금은 없고 반납 기록도 없습니다." end
+  if sel.st == "marked" then lines[#lines + 1] = "직접 '수집 완료'로 표시한 책입니다. 풀기: /kqg 책 목록 전체 → /kqg 책 취소 번호" end
+  if b.trust == "conflict" then lines[#lines + 1] = "위치가 자료마다 조금씩 다릅니다. 근처를 넓게 찾아보세요." end
+  for _, sp in ipairs(b.spots) do
+    local m = table.concat({ sp.doubt or "", (sp.doubt and sp.memo) and " " or "", sp.memo or "" })   -- 60레벨 반납 NPC는 위 표에 있음
+    if sp ~= s then m = "다른 위치: " .. A.Where(sp) .. (m ~= "" and (" — " .. m) or "") end
+    if m ~= "" then lines[#lines + 1] = m end
+  end
+  if npc and npc.check then lines[#lines + 1] = npc.check end
+  P.detail:ShowItem({ title = A.Title(b), sub = (b.tier and (b.tier .. "레벨대 책") or "직접 기록한 책") .. " · 줄을 다시 누르면 전체 요약",
+    badges = badges, kv = kv, text = #lines > 0 and table.concat(lines, "\n") or nil, buttons = buttons })
+end
+
+-- 책 수집 보기로 바꿈 (추천 목록 "도서관의 친구" [책 수집 보기])
+function KP.ShowBooks(pg)
+  pg = pg or KP.pg.recommend
+  if not (pg and pg.P) then return false end
+  pg.view, pg.bookSel = "book", nil
+  KP.RecRefresh(pg)
+  return true
 end
 
 -- 보상 한 줄: "이름 16칸 (지금 가장 작은 가방 6칸 → 16칸)"
@@ -137,6 +331,10 @@ local function RewardLine(R, RE, rr, ev)
 end
 
 function KP.RecRefresh(pg, keepOff)
+  if pg.view == "book" then return KP.BookRefresh(pg, keepOff) end   -- (0.95.0) 보기 알약
+  pg.P.listCard:SetTitle("추천 퀘스트")
+  pg.P.list.rightW = 54
+  pg.P.list:SetEmpty("이 등급에 지금 캐릭터가 할 추천 퀘스트가 없습니다.")
   local R, RE = K.RecAPI, K.RecEngine
   if not (R and R.Ready() and RE) then
     pg.P.list:SetEmpty("추천 퀘스트 자료(RecommendData.lua·RecommendEngine.lua)를 읽지 못했습니다. 게임을 완전히 다시 시작해 주세요.")
@@ -154,18 +352,20 @@ function KP.RecRefresh(pg, keepOff)
   local valid = false
   for _, k in ipairs(KP.REC_PILLS) do if k == cur then valid = true end end
   if not valid then cur = "all" end
-  -- 등급 알약 (개수)
-  local pills = {}
+  -- 보기 알약 + 등급 알약 (개수)
+  local pills = ViewPills()
   for _, k in ipairs(KP.REC_PILLS) do
     if (k ~= "wait" and k ~= "done") or (c[k] or 0) > 0 or k == cur then
       pills[#pills + 1] = { k, (k == "all" and "전체" or RE.NAME[k]) .. " " .. (c[k] or 0) }
     end
   end
   pg.P.toolbar:SetPills(pills, cur, function(key)
+    if PickView(pg, key) then return end
     local rr = R.DB()
     if rr then rr.grade = key end
     KP.RecRefresh(pg)
   end)
+  pg.P.toolbar.pills[1]:SetKind("selected")   -- 지금 보기 = 추천 퀘스트
   -- 목록
   local items, selV, shown = {}, nil, {}
   for _, ev in ipairs(all) do
@@ -222,8 +422,9 @@ function KP.RecRefresh(pg, keepOff)
     steps[#steps + 1] = { key = ln.id, title = ln.text .. (now and "  ◀ 지금" or ""), sub = ln.sub, pill = { ql, qc }, dim = ln.state == "done" }
   end
   local buttons = {}
+  if e.books then buttons[1] = { "책 수집 보기", "primary", function() KP.ShowBooks(pg) end, 100 } end
   if st ~= "done" and st ~= "owned" and curId and ev.grade ~= "wait" then
-    buttons[#buttons + 1] = { "길 안내", "primary", function() R.GuideTo(curId) end, 100 }
+    buttons[#buttons + 1] = { "길 안내", e.books and "secondary" or "primary", function() R.GuideTo(curId) end, 100 }
   end
   if ev.grade ~= "done" then
     if ev.ignored then
@@ -884,7 +1085,18 @@ local function GearBuild(parent, pg)
   parent:HookScript("OnHide", function() A.HideTip() end)
 end
 
-local function GearStrip(t) return (Strip(t):gsub("^기준: ", ""):gsub("^역할: ", "")) end
+-- (0.94.1) 숫자 칸 "기준": 값은 특성·역할 이름만(칸이 좁아 잘리지 않게), 어디 기준인지는 아래 설명 글에
+local function GearBasis(t)
+  local s = (Strip(t):gsub("^기준: ", ""):gsub("^역할: ", ""))
+  local name, why = s:match("^(.-)%s*%((.*)%)$")
+  name = name or s
+  local la = name:match("^전리품 도우미 부 특성%s*(.*)$")
+  if la then return la ~= "" and la or "부 특성", "전리품 도우미 부 특성" end
+  la = name:match("^전리품 도우미%s*(.*)$")
+  if la then return la ~= "" and la or "전리품 도우미", "전리품 도우미" .. (why and (" · " .. why) or "") end
+  return name, why or "자체 역할 점수"
+end
+KP.GearBasis = GearBasis
 
 function KP.GearRefresh(pg, keepOff)
   K.GearAPI.Ensure()
@@ -899,7 +1111,8 @@ function KP.GearDraw(pg, keepOff)
   local ni = A.IgnoreCount()
   local st = pg.P.stats
   st:Set(1, "추천", tostring(#results), pending > 0 and ("읽는 중 " .. pending) or "지금 장비보다 좋은 보상", #results > 0 and T.success or T.muted)
-  st:Set(2, "기준", GearStrip(A.RoleLine()), "[기준 바꾸기]로 차례로 바꿈", T.info)
+  local bv, bn = GearBasis(A.RoleLine())
+  st:Set(2, "기준", bv, bn, T.info)
   local active
   for _, e in ipairs(results) do if A.IsActive(e) then active = e end end
   st:Set(3, "지금 안내", active and A.Info(active).quest or "없음", active and "퀘스트 보상 길 안내 중" or "줄을 고르고 [길 안내]",
@@ -938,20 +1151,23 @@ function KP.GearDraw(pg, keepOff)
   local e = selIt.e
   local inf = A.Info(e)
   local gc = InkToT(inf.gradeInk)
-  local kv = { { "부위", inf.slot }, { "지금 장비", inf.now or "없음" }, { "등급", inf.grade, gc } }
+  -- (0.94.1) 값 표를 줄여 아래 판정 이유 글이 [길 안내] 단추에 붙지 않게: 부위는 부제, 위치·좌표·거리는 한 줄, 선행·던전은 퀘스트 줄에
+  local kv = { { "지금 장비", inf.now or "없음" }, { "등급", inf.grade, gc } }
   if inf.soon then kv[#kv + 1] = { "착용 레벨", inf.soon .. "레벨부터", T.warning } end
   local ups, downs = {}, {}
   for _, d in ipairs(inf.diffs) do if d[2] then ups[#ups + 1] = d[1] else downs[#downs + 1] = d[1] end end
   if #ups > 0 then kv[#kv + 1] = { "오르는 능력치", table.concat(ups, ", "), T.success } end
   if #downs > 0 then kv[#kv + 1] = { "내리는 능력치", table.concat(downs, ", "), T.danger } end
-  kv[#kv + 1] = { inf.turnin and "제출할 퀘스트" or "받을 퀘스트", inf.quest .. (inf.lvl and ("  (Lv" .. inf.lvl .. ")") or ""),
+  local qx = {}
+  if inf.lvl then qx[#qx + 1] = "Lv" .. inf.lvl end
+  if inf.pre > 0 then qx[#qx + 1] = "선행 " .. inf.pre .. "단계" end
+  if inf.dungeon then qx[#qx + 1] = "던전 " .. inf.dungeon end
+  kv[#kv + 1] = { inf.turnin and "제출할 퀘스트" or "받을 퀘스트", inf.quest .. (#qx > 0 and ("  (" .. table.concat(qx, " · ") .. ")") or ""),
     inf.turnin and T.success or T.warning }
-  if inf.pre > 0 then kv[#kv + 1] = { "선행", inf.pre .. "단계" } end
-  if inf.dungeon then kv[#kv + 1] = { "던전", inf.dungeon, T.info } end
-  kv[#kv + 1] = { "위치", tostring(inf.place or "?") .. " · " .. tostring(inf.map) }
-  if inf.x and inf.y then
-    kv[#kv + 1] = { "좌표", string.format("%.0f, %.0f", inf.x, inf.y) .. (inf.dist and ("  ·  " .. math.floor(inf.dist) .. "야드") or ""), T.info }
-  end
+  local loc = tostring(inf.place or "?") .. " · " .. tostring(inf.map)
+  if inf.x and inf.y then loc = loc .. string.format("  (%.0f, %.0f)", inf.x, inf.y) end
+  if inf.dist then loc = loc .. "  ·  " .. math.floor(inf.dist) .. "야드" end
+  kv[#kv + 1] = { "위치", loc, inf.x and T.info or nil }
   local on = A.IsActive(e)
   pg.P.detail:ShowItem({ title = inf.name .. (inf.bis and "  |cffffd100[BiS]|r" or ""), sub = inf.slot, kv = kv,
     text = inf.why and #inf.why > 0 and table.concat(inf.why, "\n") or nil,
