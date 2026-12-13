@@ -6,12 +6,12 @@
 --     strip   { kind, title, detail, btn = { 글, 동작 } } 복구 띠 (없으면 nil)
 --     join    { name }                       참여 확인(D-4)을 기다리는 중
 --     primary { text, act, enabled }         주 단추 하나(D-3): 시작 / 끝내기
---     members { { name, me, status, tone, sub, p } }   파티원 카드 (tone: accent/warn/muted/text)
+--     members { { name, me, status, tone, sub, p, level, detail } }   파티원 카드 (tone: accent/warn/muted/text, detail = 툴팁 한 줄 PM.RowText)
 --     cols    { 짧은 이름 }                  퀘스트 표 열(같은 지역 사람, 최대 5)
 --     quests  { { qid, title, rank, target, note, tone, cells = { { text, tone } } } }  함께하는 퀘스트(최대 PV.MAX_ROWS)
 --     coop    { qid, title, lag, lagText, waitN, needN } 오른쪽 "지금 함께" 칸 (없으면 nil)
 --     session { { 이름, 값 } }               세션 칸
---     ledger  { text, sub }                  공유 기록 칸
+--     ledger  { text, sub, lines = { { 글, tone } } }   공유 기록 칸 (lines: 공유 대기 이유·공유 결과 수·최근 공유)
 --   }
 --   PV.Act(동작, 값): "start" "end" "join" "skip" "new" "discard" "guide"
 local KQG = KQG
@@ -120,6 +120,10 @@ function PV.Members(coop)
       e.sub = (mn and (mn .. " · ") or "") .. (zt > 0 and ("지역 퀘스트 " .. zd .. "/" .. zt) or "지역 진행 모름")
       e.p = zt > 0 and math.min(1, zd / zt) or 0
     end
+    if st and not m.me and not PM.NewVer(st) then e.sub = "예전 버전 · " .. e.sub end
+    e.level = st and st.level or (UnitLevel and UnitLevel(m.unit)) or nil
+    local okD, txt = pcall(PM.RowText, m)
+    e.detail = okD and txt ~= "" and txt or nil
     e.tags = tags
     out[#out + 1] = e
   end
@@ -192,8 +196,21 @@ function PV.Session(phase)
   local KO = KQG.DB().partySessionOff and "끔" or "30분 안"
   out[#out + 1] = { "자동 이어가기", KO }
   local nq = PM.NextQ and PM.NextQ()
-  out[#out + 1] = { "다음 퀘스트 지정", nq and Cut(PM.Title(nq), 24) or "없음 (자동)" }
+  if nq then out[#out + 1] = { "다음 퀘스트 지정", Cut(PM.Title(nq), 24) } end   -- (0.92.0) 순서는 자동. /kqg party next로 지정했을 때만
   if PM.lockOrder then out[#out + 1] = { "순서", "잠금" } end
+  return out
+end
+
+-- (0.92.0) 예전 파티 창 상태 글: 공유 대기 이유, 공유 결과 수, 최근 공유
+function PV.ShareLines()
+  local out = {}
+  if not KQG.DB().partyMode then return out end
+  local same, why = PM.AllSameMap()
+  if not same then out[#out + 1] = { "공유 대기: " .. tostring(why), "warn" } end
+  local r = PM.ShareLine()
+  if r then out[#out + 1] = { r, "text" } end
+  local last = PM.ShareInfo()
+  if last and last ~= "-" then out[#out + 1] = { "최근 공유: " .. last, "muted" } end
   return out
 end
 
@@ -208,8 +225,8 @@ function PV.Ledger()
     end
   end
   local total = n.req + n.acc + n.have + n.cant
-  if total == 0 then return { text = "아직 공유한 퀘스트가 없어요", sub = "파티원이 받은 퀘스트만 없는 사람에게 공유해요" } end
-  return { text = string.format("요청 %d · 수락 %d · 받음 %d · 못 받음 %d", n.req, n.acc, n.have, n.cant),
+  if total == 0 then return { lines = PV.ShareLines(), text = "아직 공유한 퀘스트가 없어요", sub = "파티원이 받은 퀘스트만 없는 사람에게 공유해요" } end
+  return { lines = PV.ShareLines(), text = string.format("요청 %d · 수락 %d · 받음 %d · 못 받음 %d", n.req, n.acc, n.have, n.cant),
     sub = "리로드해도 같은 퀘스트는 다시 공유하지 않아요" }
 end
 
@@ -238,11 +255,12 @@ function PV.Model()
   end
   m.session = PV.Session(phase)
   m.ledger = PV.Ledger()
+  local sync, left = PM.Sync()
   local HINT = {
     solo = "파티에 들어가면 파티 세션을 시작할 수 있어요.",
     idle = inParty and have < need and "파티원 모두 이 애드온을 써야 시작할 수 있어요 (" .. have .. "/" .. need .. ")." or "시작하면 파티원이 받은 퀘스트만 서로 공유하고, 가장 늦은 사람에 맞춰 함께 진행해요.",
     wait = "파티원 모두가 참여하면 퀘스트 공유가 시작돼요.",
-    share = "퀘스트를 공유하는 중이에요. 끝나면 자동으로 함께 진행해요.",
+    share = "퀘스트를 공유하는 중이에요" .. (sync == "sharing" and (left or 0) > 0 and (" (" .. left .. "개 남음)") or "") .. ". 끝나면 자동으로 함께 진행해요.",
     ready = "공유가 끝났어요. 모두 같은 지역에 모이면 함께 진행해요.",
     together = coop and "기다리는 사람이 많은 퀘스트부터 함께 해요." or "같은 지역에서 함께 할 퀘스트가 아직 없어요.",
   }

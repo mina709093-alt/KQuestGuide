@@ -267,13 +267,6 @@ function PC.Rows(ppl)
 end
 PC.People = function() return People() end
 
--- 파티 창 상태 줄 뒤: " · 늦은 사람 친구2 3/10"
-function PC.LagText()
-  local t = PC.Target()
-  if not (t and t.lag) then return nil end
-  return " · 늦은 사람 " .. t.lag.name .. (t.lag.txt and (" " .. t.lag.txt) or "")
-end
-
 -- 단계의 "필요:" 뒤에 붙일 글 (협동 목표 퀘스트가 든 단계만)
 function PC.NeedNote(g)
   if not KQG.PartyActive() then return nil end

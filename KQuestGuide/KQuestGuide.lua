@@ -3031,7 +3031,7 @@ local function BuildFrame()
   for i = 2, 7 do f.boxes[i] = KQG.Skin.Panel(f) end
 
   f:HookScript("OnHide", function()
-    for _, nm in ipairs({ "KQGGearFrame", "KQGPartyFrame", "KQGReportFrame" }) do
+    for _, nm in ipairs({ "KQGGearFrame", "KQGReportFrame" }) do
       local sf = _G[nm]
       if sf and sf.Hide and not sf.acDocked then sf:Hide() end -- (0.76.0) 메인 창 안에 붙은 창은 그대로
     end

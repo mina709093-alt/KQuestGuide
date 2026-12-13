@@ -1,6 +1,6 @@
 -- (0.75.0) 아제로스 비서 통합 메인 창(/비서) 안에 길잡이 보조 창 넣기 (메인 창 2단계, research/main_ui/02 매핑)
 --   퀘스트 길잡이 본창(KQGFrame)은 독립 창 그대로입니다(사용자 확정). 아래 보조 창만 메인 창 페이지 안에 붙여 씁니다.
---     모험 › 퀘스트(찾기 창) · 파티(0.76.0) · 던전 · 추천 · 정리,  아이템 › 정리·보호(퀘스트 아이템 정리),  성장 › 기록(레벨 구간 기록)
+--     모험 › 퀘스트(찾기 창) · 던전 · 추천 · 정리,  아이템 › 정리·보호(퀘스트 아이템 정리),  성장 › 기록(레벨 구간 기록)
 --   · 코어가 없거나 0.4.1보다 오래되었거나, 설정 › 화면의 예전 창 스위치가 켜져 있으면 지금처럼 따로 뜨는 창입니다.
 --   · 창을 여는 기존 함수(명령·≡ 메뉴·단추가 부르는 것)를 그대로 두고 코어 AC.EmbedWindow가 바깥에서 감쌉니다.
 --     창이 열리면 메인 창의 그 페이지를 열고 창을 페이지에 붙입니다(제목 줄만큼 올리고, 페이지 밖은 잘라 그리고, 크면 배율로 맞춤).
@@ -8,7 +8,7 @@
 --     다른 페이지로 가거나 메인 창을 닫으면 창을 숨기고 떼어 둡니다(다음에 따로 열 때 원래 자리).
 --   · 정리 창 두 개(퀘스트 포기·아이템 지우기)는 전투 중에 열지 않습니다(secure 페이지, 코어가 전투 뒤에 엶).
 --   · (0.76.0) 추천 장비 창 → 아이템 › 업그레이드 [퀘스트 보상] 작은 탭(장비 탭 합치기 A2, 코어 0.4.2 이상).
---   · (0.76.0) 파티 진행 창 → 모험 › 파티. 길잡이에서 열면 지금처럼 길잡이 옆(두 자리, 승인 A5 ①). 책 내보내기는 복사 창이라 그대로.
+--   · (0.92.0) 모험 › 파티는 카드 페이지(KitPages.lua)만 있습니다. 예전 파티 창은 없앴습니다. 책 내보내기는 복사 창이라 그대로.
 local K = KQG
 if type(K) ~= "table" then return end
 
@@ -54,17 +54,6 @@ E.DEFS = {
     fit = false, onDock = function(_, on) if K.DungeonSetWide then K.DungeonSetWide(on) end end,
     wrap = function() return K, "DungeonCommand" end,
     open = function() if K.DungeonCommand then K.DungeonCommand("") end end },
-  -- (0.76.0) 파티 진행 = 모험 › 파티 (승인 A5 ①: 두 자리). 길잡이의 [파티] 단추·≡ 메뉴로 열면 지금처럼 길잡이 옆에 붙고,
-  --   메인 창 탭으로 열면 메인 창 안에. 그래서 여는 함수를 감싸지 않고(wrap 없음) 따로 열린 창을 옮겨 오지도 않습니다(redirect = false)
-  --   (0.77.0) 작은 창을 가운데에 띄우지 않고 페이지 전체에 펴서 넓은 배치(왼쪽 조작·오른쪽 파티원 표)로 바꿈(Party.lua PM.SetWide)
-  { key = "party", cat = "adventure", id = "party", title = "파티", order = 25, frame = "KQGPartyFrame", top = 0,
-    fit = false, redirect = false,
-    onDock = function(_, on) if K.PartySetWide then K.PartySetWide(on) end end,
-    chrome = function(f) return { f.bg, f.title, f.close, f.edges, f.gline } end,
-    open = function()
-      local f = rawget(_G, "KQGPartyFrame")
-      if not (f and f:IsShown()) and K.ToggleParty then K.ToggleParty() end
-    end },
   { key = "recommend", cat = "adventure", id = "recommend", title = "추천", order = 30, frame = "KQGRecommendFrame", top = 36,
     wrap = function() return K, "RecommendToggle" end,
     open = function() if K.RecommendToggle then K.RecommendToggle() end end },
@@ -118,7 +107,7 @@ local function Register()
       a.EmbedWindow({
         cat = def.cat, id = def.id, title = def.title, order = def.order, module = "KQuestGuide", secure = def.secure,
         frame = def.frame, top = def.top, chrome = def.chrome, open = def.open, wrap = wrap,
-        part = def.part, pageTitle = def.pageTitle, pageOrder = def.pageOrder, center = def.center, redirect = def.redirect,
+        part = def.part, pageTitle = def.pageTitle, pageOrder = def.pageOrder, center = def.center,
         fit = def.fit, onDock = def.onDock, stretch = def.stretch,
       })
     end

@@ -952,7 +952,8 @@ KP.PAGES.gear = {
 --   위: 참여 확인 띠([참여][이번엔 안 함])·복구 띠([새로 시작]/[지금 버리기]) = 머리만 있는 Section 카드
 --   왼쪽: "파티원" = StatRow(칸이 좁아지면 한 줄 List) / "함께하는 퀘스트" = List(두 줄, 오른쪽에 파티원별 진행, 줄을 누르면 길 안내)
 --   오른쪽: "지금 함께"·"세션"·"공유 기록" = Section + Detail(창이 낮으면 세션과 공유 기록을 한 카드로), 맨 아래 단추 하나 = Toolbar 주 단추
---   예전 파티 창(KQGPartyFrame)은 길잡이 [파티] 단추로 그대로 엽니다. 그래서 여는 함수는 감싸지 않습니다.
+--   파티원 칸·줄에 마우스를 올리면 자세히(레벨·동기화·응답 없음·예전 버전·지금 단계)
+--   (0.92.0) 예전 파티 창은 없앴습니다. 길잡이 [파티] 단추·≡ 메뉴(KQG.ToggleParty)가 KP.OpenParty로 이 페이지를 엽니다.
 ---------------------------------------------------------------------------
 local PT_CELL = 76   -- 목록 오른쪽 글에서 한 사람이 쓰는 폭
 local PT_CARD = 120  -- 파티원 칸의 가장 작은 폭. 이보다 좁으면 한 줄 목록으로
@@ -989,6 +990,17 @@ local function PtQuestTip(pg, row, it)
   GameTooltip:Show()
 end
 
+local function PtMemTip(owner, e)
+  if not e then return end
+  local T = Skin().T
+  local c = Tone(e.tone)
+  GameTooltip:SetOwner(owner, "ANCHOR_RIGHT")
+  GameTooltip:AddDoubleLine(e.name .. (e.level and ("  Lv " .. e.level) or ""), e.status, T.text[1], T.text[2], T.text[3], c[1], c[2], c[3])
+  GameTooltip:AddLine(e.sub, T.text2[1], T.text2[2], T.text2[3], true)
+  if e.detail then GameTooltip:AddLine(e.detail, T.text2[1], T.text2[2], T.text2[3], true) end
+  GameTooltip:Show()
+end
+
 local function PartyBuild(parent, pg)
   local Kt = Kit()
   pg.parent = parent
@@ -1005,7 +1017,9 @@ local function PartyBuild(parent, pg)
   pg.memCard = Kt.Section(parent, "파티원")
   pg.memRows = {}   -- [사람 수] = StatRow
   pg.memList = Kt.List(pg.memCard.body, { rowH = 30, titleW = 96, empty = "",
-    onSelect = function() pg.memList:Select(nil) end })
+    onSelect = function() pg.memList:Select(nil) end,
+    onEnter = function(row, it) PtMemTip(row, it.raw) end,
+    onLeave = function() GameTooltip:Hide() end })
   pg.qCard = Kt.Section(parent, "함께하는 퀘스트")
   pg.qList = Kt.List(pg.qCard.body, { twoLine = true, empty = "",
     onSelect = function(it) PtAct(pg, "guide", it.key) end,
@@ -1025,7 +1039,7 @@ local function PartyBuild(parent, pg)
   end)
   -- 창 크기를 바꾸면 받아 둔 자료로 다시 배치
   Kt.OnSize(parent, function() if pg.m then KP.PartyDraw(pg) end end)
-  -- 화면을 열면 예전 파티 창처럼 내 상태를 보내고 파티원 소식을 요청(묶음 처리 PM.Dirty가 함)
+  -- 화면을 열면 내 상태를 보내고 파티원 소식을 요청(묶음 처리 PM.Dirty가 함)
   parent:HookScript("OnShow", function()
     local PM = K.PartyPM
     if PM then PM.needReq, PM.dirtyAt = true, GetTime() + 0.2 end
@@ -1075,7 +1089,7 @@ local function PartyLayout(pg)
   pg.foot:SetWidth(rw)
   local coopH = frameH + (m.coop and 112 or 56)
   local sesH = frameH + 28 + 22 * math.max(0, #m.session - 1)
-  local ledH = frameH + 60
+  local ledH = frameH + 60 + 30 * math.max(2, #m.ledger.lines) -- 줄이 생겼다 없어져도 배치가 바뀌지 않게 두 줄 자리는 늘
   local split = coopH + sesH + ledH + G * 2 <= h - top - Kt.TOOL_H - G
   pg.coopCard:ClearAllPoints()
   pg.coopCard:SetPoint("TOPRIGHT", parent, "TOPRIGHT", 0, -top)
@@ -1116,6 +1130,11 @@ function KP.PartyDraw(pg)
       row = Kt.StatRow(pg.memCard.body, n)
       row:SetPoint("TOPLEFT", pg.memCard.body, "TOPLEFT", 0, 0)
       pg.memRows[n] = row
+      for i, c in ipairs(row.cards) do
+        c:EnableMouse(true)
+        c:SetScript("OnEnter", function(self) PtMemTip(self, pg.m and pg.m.members[i]) end)
+        c:SetScript("OnLeave", function() GameTooltip:Hide() end)
+      end
     end
     row:SetWidth(inner)
     row:Layout()
@@ -1124,7 +1143,7 @@ function KP.PartyDraw(pg)
     local items = {}
     for i, e in ipairs(m.members) do
       local c = Tone(e.tone)
-      items[i] = { key = e.name, title = e.name .. (e.me and " (나)" or ""), sub = e.sub, dot = c, pill = { e.status, c } }
+      items[i] = { key = e.name, raw = e, title = e.name .. (e.me and " (나)" or ""), sub = e.sub, dot = c, pill = { e.status, c } }
     end
     pg.memList:SetItems(items, true)
   end
@@ -1164,14 +1183,28 @@ function KP.PartyDraw(pg)
   local kv = {}
   for i = 2, #m.session do kv[#kv + 1] = m.session[i] end
   pg.sesCard:SetTitle(split and "세션" or "세션 · 공유 기록")
-  pg.ses:ShowItem({ title = m.session[1] and m.session[1][2] or "-", kv = kv, text = not split and m.ledger.text or nil })
-  pg.led:ShowItem({ empty = Tint(T.text2, m.ledger.text) .. "\n" .. m.ledger.sub })
+  local led = { m.ledger.text }
+  for _, l in ipairs(m.ledger.lines) do led[#led + 1] = Tint(Tone(l[2]), l[1]) end
+  pg.ses:ShowItem({ title = m.session[1] and m.session[1][2] or "-", kv = kv, text = not split and table.concat(led, "\n") or nil })
+  led[1] = Tint(T.text2, led[1])
+  led[#led + 1] = m.ledger.sub
+  pg.led:ShowItem({ empty = table.concat(led, "\n") })
   -- 맨 아래 단추 하나
   local p = m.primary
   pg.foot:SetPrimary(p.text, pg.go.fn, rw)
   pg.go:SetKind(p.act == "start" and "primary" or "secondary")
   if p.enabled then pg.go:Enable() else pg.go:Disable() end
   pg.go:SetAlpha(p.enabled and 1 or 0.45)
+end
+
+-- 메인 창 모험 › 파티를 열고, 이미 그 화면이면 닫음. 페이지를 등록하지 못했으면(코어 없음·공통 틀 없음) false
+--   예전 창이 없으므로 코어의 예전 창 스위치와 상관없이 메인 창을 엽니다.
+function KP.OpenParty()
+  local a = Core()
+  if not (KP.registered and type(a) == "table" and type(a.OpenMain) == "function" and type(a.MainState) == "function") then return false end
+  local shown, c, i = a.MainState()
+  if shown and c == "adventure" and i == "party" then a.CloseMain() else Dirty("adventure", "party") a.OpenMain("adventure", "party") end
+  return true
 end
 
 KP.PAGES.party = {

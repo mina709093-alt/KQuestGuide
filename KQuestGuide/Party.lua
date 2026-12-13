@@ -5,10 +5,6 @@ local KQG = KQG
 if not KQG then return end
 
 local PREFIX = "KQGP"
-local FONT_R = "Interface\\AddOns\\KQuestGuide\\fonts\\MaruBuri-Regular.ttf"
-local FONT_B = "Interface\\AddOns\\KQuestGuide\\fonts\\MaruBuri-Bold.ttf"
-local C_TEXT = { 0.949, 0.933, 0.902 }
-local ROWS = 5
 local STALE = 120
 
 local dbg = { sent = 0, sendFail = 0, lastResult = "-", recv = 0, recvMine = 0, lastRecv = "-", reg = "-", other = 0, errs = {} }
@@ -18,7 +14,6 @@ local SetPartyQuest, Banner
 local lockedOwner, partyAnchor, shareLocked
 local syncState, syncCount, syncKey, syncChanged = nil, 0, "", 0   -- nil / "sharing" / "ready"
 local roster = {}          -- 짧은 이름 -> 받은 정보
-local frame
 local lastSent, lastReq = 0, 0
 local zoneCache = {}       -- 지도 -> { total, level }
 -- (0.33.0) 공동 계획
@@ -77,15 +72,6 @@ local function Short(name)
   name = string.gsub(name, "\194\160", " ")
   name = string.gsub(name, "%s.*$", "")
   return name
-end
-
-local function SetF(fs, size, bold)
-  pcall(fs.SetFont, fs, bold and FONT_B or FONT_R, size or 12)
-  return fs
-end
-local function Solid(tex, r, g, b, a)
-  if tex.SetColorTexture then tex:SetColorTexture(r, g, b, a or 1)
-  else tex:SetTexture("Interface\\Buttons\\WHITE8X8") tex:SetVertexColor(r, g, b, a or 1) end
 end
 
 local function InParty()
@@ -598,13 +584,6 @@ function PM.LockedIds(ids)
   for _, q in ipairs(lk.list) do out[#out + 1] = q end
   for _, q in ipairs(ids) do if not lk.rank[q] then out[#out + 1] = q end end
   return out
-end
-
-local function ClassColor(unit)
-  local _, cls = UnitClass(unit)
-  local c = RAID_CLASS_COLORS and cls and RAID_CLASS_COLORS[cls]
-  if c then return c.r, c.g, c.b end
-  return C_TEXT[1], C_TEXT[2], C_TEXT[3]
 end
 
 local function Conditions()
@@ -1133,65 +1112,9 @@ PM.CurMap = function() return CurMap() end
 PM.Short = Short
 PM.SendMsg = function(msg, grp) Send(msg, grp) end
 
+-- (0.92.0) 예전 파티 창을 없앰. 상태가 바뀌면 메인 창 모험 › 파티 페이지에 "다시 그릴 것"만 표시(KitPages.lua가 넣음, 보일 때만 그림)
 local function Refresh()
-  if not frame or not frame:IsShown() then return end
-  local inParty, have, need, ms = Conditions()
-  local allOk = inParty and (have == need or KQG.DB().partyQuest and true or false)
-  frame.c1:SetText((inParty and "|cff8cd98c●|r" or "|cffed5c4d●|r") .. "  파티에 속해 있음")
-  frame.c2:SetText((allOk and "|cff8cd98c●|r" or "|cffed5c4d●|r") .. "  파티원 모두 이 애드온 사용 (" .. have .. "/" .. need .. ")")
-  local on = KQG.DB().partyMode and true or false
-  -- (0.88.0) 화면 갱신은 상태를 바꾸지 않습니다. 예전에는 창이 열려 있을 때만, 파티원 정보가 2분 넘게
-  -- 없으면(재접속 중 등) 파티 모드를 껐습니다.
-  if not on then KQG.DB().partyQuest = false end
-  local allPm = AllReady()
-  frame.qbtn.label:SetText(KQG.DB().partyQuest and "파티 퀘스트 중지" or "파티 퀘스트 시작")
-  frame.btn.label:SetText(on and "파티 세션 끝내기" or "파티 세션 시작")
-  frame.btn.enabled = allOk or on
-  frame.st = { qon = KQG.DB().partyQuest and true or false, allPm = allPm, on = on, allOk = allOk }
-  local same, why = AllSameMap()
-  frame.sameOk = same
-  frame.last:SetText(PM.StatusLine() .. (on and not AllPM() and "|cfff2b851모든 파티원이 참여하면 퀘스트 공유가 시작되고, 끝나면 자동으로 함께 진행합니다.|r\n" or "") .. (syncState == "sharing" and "|cfff2b851퀘스트 공유 진행 중 (" .. syncCount .. "개 남음)|r\n" or (syncState == "ready" and "|cff8cd98c파티 모드 정상 실행|r\n" or "")) .. "최근 공유: " .. lastShare .. (same and "" or ("\n|cfff2b851공유 대기: " .. tostring(why) .. "|r")))
-  if frame.tShare and frame.tShare.refresh then frame.tShare.refresh() end
-  pcall(PM.LeadButtons)
-  local shown = math.min(#ms, ROWS)
-  for i = 1, ROWS do
-    local row = frame.rows[i]
-    local m = ms[i]
-    if m then
-      local st = m.me and MyStatus() or roster[Short(m.name)]
-      local fresh = st and (m.me or GetTime() - st.t < STALE)
-      row.name:SetText(Short(m.name))
-      row.name:SetTextColor(ClassColor(m.unit))
-      if fresh then
-        row.addon:SetText("|cff8cd98c사용|r")
-        row.lv:SetText(tostring(st.level))
-        local mn = KQG.MapName and st.map and st.map > 0 and KQG.MapName(st.map) or "-"
-        row.zone:SetText(mn)
-        row.pm:SetText(st.pm and (st.syncing and "|cfff2b851●|r" or "|cff8cd98c●|r") or "|cffed5c4d●|r")
-        row.pq:SetText((st.pm and st.pq) and "|cff8cd98c●|r" or "|cffed5c4d●|r")
-      else
-        row.addon:SetText("|cffed5c4d미사용|r")
-        row.lv:SetText(UnitLevel(m.unit) and tostring(UnitLevel(m.unit)) or "-")
-        row.zone:SetText("-")
-        row.pm:SetText("|cff666666●|r")
-        row.pq:SetText("|cff666666●|r")
-      end
-      local okT, txt = pcall(PM.RowText, m)
-      row.sub:SetText(okT and txt or "")
-      row:Show()
-    else
-      row:Hide()
-    end
-  end
-  -- 6명 이상(공격대)은 5줄까지만 보이고 나머지는 수로
-  frame.more:SetText(#ms > ROWS and ("외 " .. (#ms - ROWS) .. "명") or "")
-  if frame.wide then
-    frame.more:ClearAllPoints()
-    frame.more:SetPoint("TOPLEFT", frame.rows[1], "TOPLEFT", 4, -(shown * PM.W_ROW_STEP))
-  else
-    PM.Narrow(shown, #ms > ROWS)
-  end
-  pcall(PM.Style)
+  if KQG.PartyPageDirty then pcall(KQG.PartyPageDirty) end
 end
 
 -- 퀘스트 자동 공유 ---------------------------------------------------------------
@@ -1344,7 +1267,10 @@ end
 
 local function ShareTick()
   local db = KQG.DB()
-  if not db.partyMode or db.partyShare == false then shareKnown = nil return end
+  if not db.partyMode then   -- (0.92.0) 공유는 파티 세션에 포함(예전 끄기 값 db.partyShare는 읽지 않음)
+    shareKnown = nil
+    return
+  end
   -- 파티 모드를 켠 직후 공유 단계(sharing)에서는 이 지역 퀘스트를 모두, 공유가 끝난 뒤(ready)에는
   -- 그 뒤에 새로 받은 퀘스트만 공유합니다(0.33.0. 예전에는 공유 단계에서만 공유).
   if syncState ~= "sharing" and syncState ~= "ready" then shareKnown = nil return end
@@ -1565,9 +1491,9 @@ local function SyncTick0()
   if syncState ~= prev then pcall(Refresh) end
   if syncState == "ready" and prev ~= "ready" then
     if PM.stat.shareStart and not PM.stat.shareEnd then PM.stat.shareEnd = now end
-    Print("퀘스트 공유 종료 - " .. (d.partyQuest and "파티 퀘스트 진행 중" or "파티 퀘스트를 시작하세요"))
+    Print("퀘스트 공유 종료 - " .. (d.partyQuest and "파티 퀘스트 진행 중" or "모두 같은 지역이면 자동으로 함께 진행합니다"))
     shareLocked = true
-    Banner("퀘스트 공유 종료", d.partyQuest and "파티 퀘스트 진행 중" or "파티 퀘스트를 시작하세요", 10)
+    Banner("퀘스트 공유 종료", d.partyQuest and "파티 퀘스트 진행 중" or "모두 같은 지역이면 자동으로 함께 진행합니다", 10)
     if KQG.Compute then pcall(KQG.Compute) end
   end
 end
@@ -1657,7 +1583,7 @@ SetPartyQuest = function(on, remote, ownerArg)
   Refresh()
 end
 
--- (0.91.0) 파티 세션 시작·끝 (예전 [파티 모드 시작]/[파티 모드 끄기] 단추의 내용). 창 단추·메인 창 페이지·참여 확인이 함께 씀
+-- (0.91.0) 파티 세션 시작·끝 (예전 [파티 모드 시작]/[파티 모드 끄기] 단추의 내용). 메인 창 페이지·참여 확인이 함께 씀
 function PM.StartMode(quiet)
   local db = KQG.DB()
   if db.partyMode then return true end
@@ -1746,7 +1672,7 @@ function PM.Join(yes)
   if not a then return end
   if yes then PM.StartMode() else
     PM.joinSkip[a.name] = true
-    Print("이번에는 참여하지 않습니다. 파티 창의 [파티 세션 시작]으로 언제든 참여할 수 있습니다.")
+    Print("이번에는 참여하지 않습니다. 모험 › 파티 화면의 [파티 세션 시작]으로 언제든 참여할 수 있습니다.")
   end
   if PM.joinF then PM.joinF:Hide() end
   if KQG.PartyPageDirty then pcall(KQG.PartyPageDirty) end
@@ -1780,410 +1706,12 @@ PM.Sync = function() return syncState, syncCount end
 PM.Owner = function() return OwnerName() end
 PM.Title = function(qid) return QuestTitle(qid) end
 
-local function Build()
-  local f = CreateFrame("Frame", "KQGPartyFrame", UIParent)
-  f:SetWidth(340)
-  f:SetHeight(434)
-  f:SetFrameStrata("MEDIUM")
-  f:EnableMouse(true)
-  pcall(f.SetClampedToScreen, f, true)   -- 파티원이 많아 길어져도 화면 아래로 나가지 않게
-  f:Hide()
-  -- (0.84.0) B안 작은 창(AGENTS.md 0절): 공통 머리 띠 + 카드 셋(시작 조건 · 파티원 · 상태). 자리는 PM.Narrow
-  local S = KQG.Skin
-  local T = S.T
-  f.head = S.MiniHead(f, "파티 진행")
-  f.panels = { cond = S.Panel(f), list = S.Panel(f), stat = S.Panel(f) }
-  -- (0.76.0) 메인 창 안에서 숨길 바탕·테두리·제목·머리 띠·× (MainPages.lua)
-  f.bg, f.title, f.edges, f.gline = f.head.bg, f.head.title, f.head.edge, { f.head.band, f.head.sep }
-  f.close = S.IconButton(f, "×", function() f:Hide() end)
-  f.close:SetPoint("TOPRIGHT", f, "TOPRIGHT", -8, -8)
-
-  local function Txt(size, bold, c, text)
-    local fs = S.Text(f, bold, size, c)
-    if text then fs:SetText(text) end
-    return fs
-  end
-  local function Btn(text, kind, h)
-    local b = S.NewButton(f, text, kind, 100, h)
-    b.label, b.bg = b.cText, b.cBg
-    return b
-  end
-  f.hd = Txt(S.TYPE.section, true, T.text, "시작 조건")
-  f.c1 = Txt(12, false, T.text)
-  f.c2 = Txt(12, false, T.text)
-
-  local qbtn = Btn("", "secondary", 30)
-  qbtn:SetScript("OnClick", function()
-    local db = KQG.DB()
-    if not db.partyMode then
-      Print("먼저 아래의 '파티 모드 시작'을 눌러 주세요.")
-      return
-    end
-    if not AllPM() then
-      Print("파티원 모두가 파티 모드를 켜야 파티 퀘스트를 시작할 수 있습니다.")
-      return
-    end
-    if not db.partyQuest and not AllReady() then
-      Print("퀘스트 공유가 모두 끝나면 파티 퀘스트를 시작할 수 있습니다.")
-      return
-    end
-    if db.partyQuest then
-      PM.qManualOff = true   -- (0.91.0) 직접 멈추면 자동으로 다시 켜지 않음
-      SetPartyQuest(false, false)
-    else
-      PM.qManualOff = nil
-      if not AllSameMap() then
-        Print("파티원이 모두 같은 지역에 있어야 시작할 수 있습니다.")
-        return
-      end
-      SetPartyQuest(true, false)
-    end
-  end)
-  f.qbtn = qbtn
-
-  local btn = Btn("", "secondary", 30)
-  btn:SetScript("OnClick", function()   -- (0.91.0 D-3) [파티 세션 시작] / [파티 세션 끝내기] 단추 하나
-    if KQG.DB().partyMode then PM.EndMode() else PM.StartMode() end
-  end)
-  f.btn = btn
-
-  local function Toggle(label, field)
-    local b = Btn("", "secondary", 26)
-    b.refresh = function()
-      if field == "partyShare" and f.sameOk == false then
-        b.label:SetText("자동 공유: 다른 지역")   -- (0.53.0) 예전 글은 버튼보다 길어 넘쳤음
-      else
-        b.on = KQG.DB()[field] ~= false
-        b.label:SetText(label .. " " .. (b.on and "켜짐" or "꺼짐"))
-      end
-      pcall(PM.Style)
-    end
-    b:SetScript("OnClick", function()
-      if field == "partyShare" and frame and frame.sameOk == false then
-        Print("파티원이 모두 같은 지역에 있어야 공유 버튼을 쓸 수 있습니다.")
-        return
-      end
-      local d = KQG.DB()
-      d[field] = not (d[field] ~= false)
-      b.refresh()
-    end)
-    b.refresh()
-    return b
-  end
-  f.tShare = Toggle("퀘스트 자동 공유", "partyShare")
-  f.tAccept = Toggle("자동 수락", "partyAccept")
-  -- (0.53.0 7단계) 파티장 버튼: 다음 퀘스트 지정(지금 단계의 퀘스트), 순서 잠금
-  local function Lead(fn)
-    local b = Btn("", "secondary", 26)
-    b:SetScript("OnClick", function()
-      local ok, err = pcall(fn)
-      if not ok and KQG.ReportBug then KQG.ReportBug("파티장버튼", err, "") end
-      pcall(PM.LeadButtons)
-      Refresh()
-    end)
-    return b
-  end
-  f.bNext = Lead(PM.ClickNext)
-  f.bLock = Lead(PM.ClickLock)
-
-  f.hd2 = Txt(S.TYPE.section, true, T.text, "파티원")
-  f.heads = {}
-  for i, h in ipairs({ "이름", "애드온", "Lv", "지역", "파티 모드", "퀘스트" }) do f.heads[i] = Txt(10, false, T.muted, h) end
-  f.rows = {}
-  for i = 1, ROWS do
-    local row = CreateFrame("Frame", nil, f)
-    row:SetSize(300, 22)
-    row.bg = row:CreateTexture(nil, "BACKGROUND")
-    S.Solid(row.bg, T.bg3, 1)
-    for idx, k in ipairs(PM.COLS) do
-      local fs = S.Text(row, false, 11, T.text)
-      fs:SetJustifyH(idx >= 5 and "CENTER" or "LEFT")
-      pcall(fs.SetWordWrap, fs, false)
-      row[k] = fs
-    end
-    for _, k in ipairs({ "pm", "pq" }) do pcall(row[k].SetFont, row[k], STANDARD_TEXT_FONT or "Fonts\\FRIZQT__.TTF", 15, "") end
-    row.sub = S.Text(row, false, 10, T.muted)
-    row.sub:SetPoint("TOPLEFT", row, "BOTTOMLEFT", 4, 1)
-    pcall(row.sub.SetMaxLines, row.sub, 2)
-    row:Hide()
-    f.rows[i] = row
-  end
-  f.more = Txt(11, false, T.muted)
-  f.note = Txt(11, false, T.muted, "파티 모드 중에는 이 지역 퀘스트를 없는 파티원에게 자동으로 공유하고, 같이 하다 새로 받은 퀘스트도 공유해요. 안내 단계 옆 '필요:'는 그 단계가 필요한 파티원이에요. 친구 퀘스트의 선행이 없으면 선행부터 안내해요.")
-  pcall(f.note.SetSpacing, f.note, 2)
-  f.last = Txt(11, false, T.text)
-  pcall(f.last.SetSpacing, f.last, 2)
-  f:SetScript("OnShow", function()
-    Broadcast()
-    Request()
-    Refresh()
-  end)
-  local acc = 0
-  f:SetScript("OnUpdate", function(_, el)
-    acc = acc + (el or arg1 or 0)
-    if acc < 1 then return end
-    acc = 0
-    Refresh()
-  end)
-  frame = f
-  -- 기본 애드온 창을 닫으면 파티 창도 같이 닫습니다.
-  local main = _G["KQGFrame"]
-  if main and main.HookScript then
-    main:HookScript("OnHide", function()
-      if frame and not frame.acDocked then frame:Hide() end -- (0.76.0) 메인 창 모험 › 파티에 붙은 창은 그대로
-      local gf = _G["KQGGearFrame"]
-      if gf and not gf.acDocked then gf:Hide() end -- (0.76.0) 메인 창 안에 붙은 창은 그대로
-    end)
-  end
-end
-
--- ===== (0.77.0) 통합 메인 창 모험 › 파티: 넓은 배치 (B안) =====
--- 큰 메인 창 가운데에 340폭 창이 작게 떠 있던 것을(사용자 2026-12-11 "덜렁 있는 느낌") 고칩니다.
--- 같은 창·같은 위젯·같은 Refresh를 쓰고, 붙어 있는 동안만 자리와 색을 바꿉니다(기능은 그대로).
---   왼쪽 카드(폭 300): 시작 조건 · 파티 퀘스트/파티 모드 단추 · 자동 공유/자동 수락 · 파티장 단추 · 상태 글 · 설명
---   오른쪽 카드(나머지 폭): 파티원 표(열 폭은 카드 폭에 맞춰 늘어남)
--- (0.84.0) 떼면(길잡이 옆) PM.Narrow가 작은 창 자리로 다시 놓습니다. 색은 두 배치가 같습니다(PM.Style).
-PM.W_LEFT = 300
-PM.W_ROW_STEP = 42
-PM.COLS = { "name", "addon", "lv", "zone", "pm", "pq" }
-
-function PM.At(r, x, y, w, h)
-  r:ClearAllPoints()
-  r:SetPoint("TOPLEFT", frame, "TOPLEFT", x, y)
-  if w then r:SetWidth(w) end
-  if h then r:SetHeight(h) end
-end
-
--- 작은 창(340폭) 자리: 카드 셋을 위에서부터. shown = 보이는 파티원 줄 수, more = "외 n명" 줄이 있음
---   파티원 줄 아래 글이 길면 두 줄까지 내려 쓰고, 창 높이는 내용에 맞춥니다.
-PM.N_X = { 0, 76, 114, 138, 222, 268 }
-PM.N_W = { 74, 36, 22, 82, 44, 28 }
-function PM.Narrow(shown, more)
-  local f, At = frame, PM.At
-  local X, L, W = 14, 24, 292
-  local half = (W - 6) / 2
-  local function H(fs) return math.ceil(tonumber(fs:GetStringHeight()) or 12) end
-  At(f.hd, L, -58)
-  At(f.c1, L, -81)
-  At(f.c2, L, -100)
-  f.qbtn:Hide()   -- (0.91.0 D-3) 파티 퀘스트는 공유가 끝나면 자동. 단추는 [파티 세션] 하나
-  At(f.btn, L, -124, W, 30)
-  At(f.tShare, L, -160, half, 26)
-  At(f.tAccept, L + half + 6, -160, half, 26)
-  At(f.bNext, L, -192, half, 26)
-  At(f.bLock, L + half + 6, -192, half, 26)
-  f.panels.cond:Place(X, -48, 312, 180)
-  local top = -236
-  At(f.hd2, L, top - 10)
-  for i, h in ipairs(f.heads) do At(h, 24 + PM.N_X[i], top - 32) end
-  local y = top - 48
-  for i, row in ipairs(f.rows) do
-    for c, k in ipairs(PM.COLS) do
-      row[k]:ClearAllPoints()
-      row[k]:SetPoint("LEFT", row, "LEFT", PM.N_X[c] + 4, 0)
-      row[k]:SetWidth(PM.N_W[c])
-    end
-    row.sub:SetWidth(292)
-    pcall(row.sub.SetWordWrap, row.sub, true)
-    At(row, 20, y, 300, 22)
-    local sh = H(row.sub) + 4
-    row.bg:ClearAllPoints()
-    row.bg:SetPoint("TOPLEFT", row, "TOPLEFT", 0, 0)
-    row.bg:SetPoint("BOTTOMRIGHT", row, "BOTTOMRIGHT", 0, -sh)
-    if i <= shown then y = y - 22 - sh - 4 end
-  end
-  At(f.more, L, y - 2)
-  if more then y = y - 18 end
-  f.listBottom = -y + 4   -- 파티원 카드 아래 끝
-  f.panels.list:Place(X, top, 312, f.listBottom + top)
-  local st = -(f.listBottom + 8)
-  At(f.last, L, st - 10, W)
-  local ny = st - 10 - H(f.last) - 8
-  At(f.note, L, ny, W)
-  local bottom = ny - H(f.note) - 10
-  f.panels.stat:Place(X, st, 312, st - bottom)
-  f:SetHeight(-bottom + 12)
-end
-
--- 오른쪽 표 열 자리: 카드 안쪽 폭에 비율로
-function PM.WideColumns()
-  local f = frame
-  if not (f and f.wide) then return end
-  local fw = tonumber(f:GetWidth()) or 0
-  local inner = math.max(340, fw - PM.W_LEFT - 12 - 28)
-  local ratio = { 0.27, 0.14, 0.08, 0.27, 0.12, 0.12 }
-  local xs, x = {}, 0
-  for i, r in ipairs(ratio) do xs[i] = x; x = x + inner * r end
-  for i, h in ipairs(f.heads or {}) do
-    h:ClearAllPoints()
-    h:SetPoint("TOPLEFT", f, "TOPLEFT", PM.W_LEFT + 12 + 14 + xs[i] + 4, -42)
-  end
-  for _, row in ipairs(f.rows or {}) do
-    row:SetWidth(inner)
-    for i, k in ipairs(PM.COLS) do
-      row[k]:ClearAllPoints()
-      row[k]:SetPoint("LEFT", row, "LEFT", xs[i] + 4, 0)
-      row[k]:SetWidth(inner * ratio[i] - 6)
-    end
-    row.sub:SetWidth(inner - 8)
-  end
-end
-
-function PM.WideCard(f, key)
-  if f[key] then return f[key] end
-  local S = KQG.Skin
-  local c = { fill = f:CreateTexture(nil, "BACKGROUND", nil, 1) }
-  S.Solid(c.fill, S.T.bg2, 1)
-  c.edge = {}
-  for i = 1, 4 do
-    c.edge[i] = f:CreateTexture(nil, "BACKGROUND", nil, 2)
-    S.Solid(c.edge[i], S.T.lineStrong, 0.55)
-  end
-  f[key] = c
-  return c
-end
-
-function PM.PlaceCard(c, l, t, r, b, f)
-  c.fill:ClearAllPoints()
-  c.fill:SetPoint("TOPLEFT", f, "TOPLEFT", l, t)
-  if r then c.fill:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", r, b) else
-    c.fill:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", l, b)
-    c.fill:SetWidth(PM.W_LEFT)
-  end
-  local e = c.edge
-  for i = 1, 4 do e[i]:ClearAllPoints() end
-  e[1]:SetPoint("TOPLEFT", c.fill, "TOPLEFT") e[1]:SetPoint("TOPRIGHT", c.fill, "TOPRIGHT") e[1]:SetHeight(1)
-  e[2]:SetPoint("BOTTOMLEFT", c.fill, "BOTTOMLEFT") e[2]:SetPoint("BOTTOMRIGHT", c.fill, "BOTTOMRIGHT") e[2]:SetHeight(1)
-  e[3]:SetPoint("TOPLEFT", c.fill, "TOPLEFT") e[3]:SetPoint("BOTTOMLEFT", c.fill, "BOTTOMLEFT") e[3]:SetWidth(1)
-  e[4]:SetPoint("TOPRIGHT", c.fill, "TOPRIGHT") e[4]:SetPoint("BOTTOMRIGHT", c.fill, "BOTTOMRIGHT") e[4]:SetWidth(1)
-end
-
-function PM.ShowCard(c, on)
-  if not c then return end
-  c.fill:SetShown(on)
-  for i = 1, 4 do c.edge[i]:SetShown(on) end
-end
-
--- 단추 색(B안, 두 배치 공통): 누를 주 단추 = 청록(한 화면 1개), 켜진 것 = 청록 틴트, 보통 = 올린 칸, 못 누름 = 흐리게
-PM.OFF = { fill = "bg2", a = 1, hover = 1, ink = "disabled", edge = "line" }
-function PM.Paint(b, kind)
-  if not b or b.kind == kind then return end
-  b.kind = kind
-  b:SetKind(kind == "off" and "secondary" or kind)
-  if kind == "off" then
-    local S = KQG.Skin
-    b.cK = PM.OFF
-    S.Solid(b.cBg, S.T.bg2, 1)
-    S.Ink(b.cText, S.T.disabled)
-    b.cEdge:Color(S.T.line, 1)
-  end
-end
-function PM.Style()
-  local f = frame
-  if not f then return end
-  local st, Paint = f.st or {}, PM.Paint
-  Paint(f.qbtn, st.qon and "selected" or (st.allPm and "primary" or "off"))
-  Paint(f.btn, st.on and "selected" or (st.allOk and "primary" or "secondary"))
-  for _, b in ipairs({ f.tShare, f.tAccept }) do
-    Paint(b, (b == f.tShare and f.sameOk == false) and "off" or (b.on and "selected" or "secondary"))
-  end
-  for _, b in ipairs({ f.bNext, f.bLock }) do
-    Paint(b, not b.can and "off" or (b.on and "selected" or "secondary"))
-  end
-end
-
--- 붙을 때 on = true, 뗄 때 false (MainPages.lua의 onDock)
-function PM.SetWide(on)
-  local f = frame
-  if not f or (on and true or false) == (f.wide and true or false) then return end
-  if on then
-    f.wide = true
-    for _, p in pairs(f.panels) do p:Hide() end
-    local L, W = 14, PM.W_LEFT - 28
-    local left, right = PM.WideCard(f, "wCardL"), PM.WideCard(f, "wCardR")
-    PM.PlaceCard(left, 0, 0, nil, 0, f)
-    PM.PlaceCard(right, PM.W_LEFT + 12, 0, 0, 0, f)
-    PM.ShowCard(left, true) PM.ShowCard(right, true)
-    local At = PM.At
-    At(f.hd, L, -14)
-    At(f.c1, L, -40)
-    At(f.c2, L, -60)
-    f.qbtn:Hide()   -- (0.91.0 D-3)
-    At(f.btn, L, -86, W, 30)
-    local half = (W - 6) / 2
-    At(f.tShare, L, -126, half, 26)
-    At(f.tAccept, L + half + 6, -126, half, 26)
-    At(f.bNext, L, -158, half, 26)
-    At(f.bLock, L + half + 6, -158, half, 26)
-    At(f.last, L, -198, W)
-    f.note:ClearAllPoints()
-    f.note:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", L, 14)
-    f.note:SetWidth(W)
-    local RX = PM.W_LEFT + 12 + 14
-    At(f.hd2, RX, -14)
-    for i, row in ipairs(f.rows or {}) do
-      row:ClearAllPoints()
-      row:SetPoint("TOPLEFT", f, "TOPLEFT", RX, -62 - (i - 1) * PM.W_ROW_STEP)
-      row:SetHeight(24)
-      row.bg:ClearAllPoints()
-      row.bg:SetPoint("TOPLEFT", row, "TOPLEFT", 0, 0)
-      row.bg:SetPoint("BOTTOMRIGHT", row, "BOTTOMRIGHT", 0, -14)
-      pcall(row.sub.SetWordWrap, row.sub, false)
-    end
-    if not f.kqgWideHooked and f.HookScript then
-      f.kqgWideHooked = true
-      f:HookScript("OnSizeChanged", function() if f.wide then pcall(PM.WideColumns) end end)
-    end
-    PM.WideColumns()
-  else
-    f.wide = nil
-    f:SetWidth(340)
-    PM.ShowCard(f.wCardL, false) PM.ShowCard(f.wCardR, false)
-    PM.Narrow(0)   -- 줄 수와 높이는 다음 Refresh에서
-  end
-  if f:IsShown() then pcall(Refresh) end
-  if f.tShare and f.tShare.refresh then f.tShare.refresh() end
-  if f.tAccept and f.tAccept.refresh then f.tAccept.refresh() end
-  pcall(PM.LeadButtons)
-end
-PM.Frame = function() return frame end -- 시험용
-KQG.PartySetWide = function(on) PM.SetWide(on) end -- MainPages.lua(메인 창 모험 › 파티)
-
-local function Dock()
-  local main = _G["KQGFrame"]
-  if not (frame and main) or frame.acDocked then return end
-  local base, side = main, "right"
-  local gf = _G["KQGGearFrame"]
-  if gf and gf.IsShown and gf:IsShown() and not gf.acDocked then
-    base = gf
-    local gl, ml = gf:GetLeft(), main:GetLeft()
-    if gl and ml and gl < ml then side = "left" end
-  end
-  if side == "right" then
-    local r = base:GetRight()
-    local sw = UIParent:GetWidth()
-    if r and sw and r + frame:GetWidth() > sw then
-      frame:ClearAllPoints()
-      frame:SetPoint("TOPLEFT", base, "BOTTOMLEFT", 0, -2)
-      return
-    end
-  end
-  frame:ClearAllPoints()
-  if side == "right" then
-    frame:SetPoint("TOPLEFT", base, "TOPRIGHT", 0, 0)
-  else
-    frame:SetPoint("TOPRIGHT", base, "TOPLEFT", 0, 0)
-  end
-end
-
+-- (0.92.0) 길잡이 [파티] 단추·≡ 메뉴: 메인 창 모험 › 파티를 열고, 이미 그 화면이면 닫음. 예전 파티 창은 없앴음
 KQG.ToggleParty = function()
-  if not frame then Build() end
-  if frame:IsShown() then frame:Hide() else
-    Dock()
-    frame:Show()
-  end
+  local KP = KQG.KitPages
+  if KP and KP.OpenParty and KP.OpenParty() then return end
+  Print("파티 화면은 아제로스 비서 메인 창(/비서)에서 엽니다. AzerothCompanion을 설치하거나 업데이트해 주세요.")
 end
-
 
 -- ===== (0.53.0) 공유 결과(시스템 메시지)와 공유받은 수락 창 =====
 -- 공유 결과 문구(ERR_QUEST_PUSH_*)는 게임 전역 문자열입니다. 있는 것만 씁니다(2026-11-29 게임 확인: BUSY·SUCCESS·ACCEPTED 있음).
@@ -2275,7 +1803,7 @@ end
 -- 공유받은 수락 창 자동 수락 (예전 QUEST_ACCEPT_CONFIRM은 호위 퀘스트용이라 공유받은 퀘스트에는 안 걸렸음)
 function PM.OnDetail()
   local d = KQG.DB()
-  if not (d.partyMode and d.partyAccept ~= false) then return end
+  if not d.partyMode then return end   -- (0.92.0) 자동 수락은 파티 세션에 포함(예전 끄기 값 db.partyAccept는 읽지 않음)
   if IsShiftKeyDown and IsShiftKeyDown() then return end
   local who = KQG.PartySharedDetail()
   if not (who and roster[who]) then return end
@@ -2337,7 +1865,7 @@ function PM.StatLines()
   return L
 end
 
--- (0.53.0 7단계) 파티 창 글. 지금 단계(U), 파티원 줄 아래 한 줄, 상태 글 첫 줄, 파티장 버튼
+-- (0.53.0 7단계) 파티 화면 글. 지금 단계(U), 파티원 자세히 한 줄, 공유 결과 수
 PM.KIND_TEXT = { accept = "수락", doing = "수행", turnin = "제출" }
 PM.pendBy = {}
 
@@ -2373,7 +1901,7 @@ end
 
 local function Ago(t) return math.floor(math.max(0, GetTime() - (t or 0)) + 0.5) end
 
--- 파티원 줄 아래 한 줄: "파티장 · 기준 · 동기화 3초 전 · 공유 대기 2 · 지금: 제목 수행"
+-- 파티원 자세히 한 줄(파티 화면 툴팁): "파티장 · 기준 · 동기화 3초 전 · 공유 대기 2 · 지금: 제목 수행"
 function PM.RowText(m)
   local nm = Short(m.name)
   local p = {}
@@ -2391,7 +1919,7 @@ function PM.RowText(m)
     end
     if PM.Quiet(st) then p[#p + 1] = "|cffed5c4d응답 없음 (" .. Ago(st.t) .. "초)|r"
     else p[#p + 1] = "동기화 " .. Ago(st.t) .. "초 전" end
-    if not st.v2 then p[#p + 1] = "예전 버전" end
+    if not PM.NewVer(st) then p[#p + 1] = "예전 버전" end
     local w = PM.pendBy[nm]
     if syncState == "sharing" and w and w > 0 then p[#p + 1] = "|cfff2b851공유 대기 " .. w .. "|r" end
     cur = st.cur
@@ -2400,57 +1928,12 @@ function PM.RowText(m)
   return table.concat(p, " · ")
 end
 
--- 상태 글 첫 줄: 파티장·기준·다음 퀘스트·순서 잠금, 공유 결과 수
-function PM.StatusLine()
-  local L = {}
-  local d = KQG.DB()
-  if not (d.partyMode and InParty()) then return "" end
-  local p = {}
-  local ld = PM.Leader()
-  if ld then p[#p + 1] = "파티장 " .. ld end
-  if KQG.PartyActive() and lockedOwner then p[#p + 1] = "기준 " .. lockedOwner end
-  local nq = PM.NextQ()
-  if nq then p[#p + 1] = "다음: " .. CutText(QuestTitle(nq), 40) end
-  local cq = PM.CoopQ()
-  if cq and PC() then p[#p + 1] = "함께: " .. CutText(QuestTitle(cq), 40) .. (PC().LagText() or "") end
-  if PM.lockOrder then p[#p + 1] = "순서 잠금" end
-  if #p > 0 then L[#L + 1] = table.concat(p, " · ") end
+-- 공유 결과 수: "공유 수락 3/5 (바쁨 재시도 1) · 못 받음 1" (공유한 적이 없으면 nil)
+function PM.ShareLine()
   local s = PM.stat
-  if s.shareN > 0 then
-    L[#L + 1] = "공유 수락 " .. s.shareOk .. "/" .. s.shareN .. (s.shareBusy > 0 and (" (바쁨 재시도 " .. s.shareBusy .. ")") or "")
-      .. (s.shareCant > 0 and (" · 못 받음 " .. s.shareCant) or "")
-  end
-  if #L == 0 then return "" end
-  return table.concat(L, "\n") .. "\n"
-end
-
--- 파티장 버튼 두 개 (다음 퀘스트 지정, 순서 잠금): 쓸 수 없으면 흐리게
-function PM.LeadButtons()
-  local f = frame
-  if not (f and f.bNext) then return end
-  local d = KQG.DB()
-  local canN = d.partyMode and InParty() and PM.CanLead()
-  local canL = KQG.PartyActive() and OwnerName() == Short(UnitName("player"))
-  local function Set(b, can, on, text)
-    b.can = can and true or false
-    b.label:SetText(text)
-    b.on = on and true or false
-  end
-  Set(f.bNext, canN, PM.nextQ ~= nil, PM.nextQ and "다음 퀘스트 지정 풀기" or "지금 퀘스트를 다음으로")
-  Set(f.bLock, canL, PM.lockOrder ~= nil, PM.lockOrder and "순서 잠금 풀기" or "순서 잠금")
-  pcall(PM.Style)
-end
-
-function PM.ClickNext()
-  if not frame.bNext.can then Print("다음 퀘스트 지정은 파티 모드에서 파티장만 할 수 있습니다.") return end
-  if PM.nextQ then PM.SetNext(0) return end
-  local _, q = PM.CurStep()
-  if q then PM.SetNext(q) else Print("지정할 퀘스트 단계가 없습니다.") end
-end
-
-function PM.ClickLock()
-  if not frame.bLock.can then Print("순서 잠금은 파티 퀘스트 중 기준 파티원만 할 수 있습니다.") return end
-  PM.Lock(not PM.lockOrder)
+  if s.shareN <= 0 then return nil end
+  return "공유 수락 " .. s.shareOk .. "/" .. s.shareN .. (s.shareBusy > 0 and (" (바쁨 재시도 " .. s.shareBusy .. ")") or "")
+    .. (s.shareCant > 0 and (" · 못 받음 " .. s.shareCant) or "")
 end
 
 -- (0.53.0 6단계) 파티장 제어: 기준 이어받기, 다음 퀘스트 지정(T), 순서 잠금. 계획만 공유하고 각자의 진행 상태는 따로입니다.
@@ -2719,7 +2202,7 @@ ev:SetScript("OnEvent", function(_, event, a1, a2, a3, a4)
   elseif event == "QUEST_ACCEPT_CONFIRM" then
     local d = KQG.DB()
     local from = roster[Short(a1)]
-    if d.partyMode and d.partyAccept ~= false and from and GetTime() - from.t < STALE then
+    if d.partyMode and from and GetTime() - from.t < STALE then
       local ok = pcall(ConfirmAcceptQuest)
       lastShare = "받음: " .. tostring(a2) .. (ok and " (자동 수락)" or " (수락 실패)")
       Print("파티원이 시작한 호위 퀘스트를 자동 수락했습니다: " .. tostring(a2))
@@ -2813,7 +2296,6 @@ ev:SetScript("OnUpdate", function(_, el)
     local okS, errS = pcall(ShareTick)
     if not okS and KQG.ReportBug then KQG.ReportBug("파티공유", errS, "") end
   end
-  if frame and frame:IsShown() then pcall(Dock) end
   orderAcc = (orderAcc or 0) + 0.5
   if orderAcc >= 3 then
     orderAcc = 0
@@ -2826,6 +2308,7 @@ ev:SetScript("OnUpdate", function(_, el)
     pcall(PM.CurBeat)
     pcall(PM.LeaderTick)
     if PS() then pcall(PS().Tick) end   -- (0.89.0) 세션 저장(3초마다, 바뀐 것만)
+    if not KQG.DB().partyMode then KQG.DB().partyQuest = false end   -- (0.92.0) 예전 파티 창 Refresh가 하던 정리
     if KQG.DB().partyQuest and not PM.Recovering() then
       local stay = (lockedOwner == nil)
       for _, m in ipairs(Members()) do if Short(m.name) == lockedOwner then stay = true end end
