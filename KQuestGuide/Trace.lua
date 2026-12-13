@@ -24,9 +24,12 @@
 --   (0.95.1) g 줄에 더 붙는 칸 (안내가 왜 바뀌었는지, research/quest_guide_state):
 --                   old(바로 전 첫 단계 요약), src(이번 계산을 부른 마지막 게임 이벤트, 없으면 다른 기능),
 --                   rule(맨 앞을 정한 단계: plan 경로 계획 · score 예전 점수 · party 파티원 순서 · filter 수락 정리·목록 가득 ·
---                        pin 직접 고름 · act 진행 고정 · anear 근처 제출을 고정보다 앞),
+--                        pin 직접 고름 · act 진행 고정 · anear 근처 제출을 고정보다 앞 · commit 목적지 약속(0.96.0)),
 --                   ck·cf(경로 계획 kept·better 때 지난 순서·새 경로 비용, 야드), k1·g1(지난·가장 가까운 첫 지점까지 야드),
 --                   pt(파티 퀘스트 중이면 1)
+--   (0.96.0) g 줄 hold: 경로 계산이 첫 목적지를 바꾸려 했지만 참음("better"·"stray", Planner HOLD·GAIN·BAN)
+--   (0.96.0) x 목적지 약속 변경(Commit.lua)  why(done·invalid·user·party·far·away·stray·better·near·anear·act·undo),
+--            from·to(약속 "종류:퀘스트,…"), gain(far 절약 야드)
 --   (0.95.1) h 같은 계열 보유  q(수락 안내에서 뺀 퀘스트), by(들고 있는 같은 이름·같은 NPC 퀘스트). 접속마다 퀘스트당 한 번
 --   위치가 있는 기록에는 모두 그때 내 위치 m·x·y가 붙습니다(읽을 수 없으면 없음).
 -- 크기: 캐릭터마다 최대 MAX_EV개. 넘으면 오래된 것부터 CUT개를 지우고 dropped에 셉니다.
@@ -227,6 +230,7 @@ function TR.CheckGuide()
   if type(ps) == "table" and ps.how then
     e.how = ps.how
     e.ck, e.cf, e.k1, e.g1 = Num(ps.ck), Num(ps.cf), Num(ps.k1), Num(ps.g1)   -- (0.95.1)
+    if type(ps.hold) == "string" then e.hold = ps.hold end   -- (0.96.0) 바꿀 뻔했지만 참음: "better"·"stray"
   end
   TR.Add(e, true)
 end

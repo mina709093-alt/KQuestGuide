@@ -20,6 +20,12 @@ P.BIG = 80                 -- 지점이 이보다 많으면 고치기를 2번만
 P.last = nil               -- 지난 계산 { m = 지도, order = { 지점 key, ... } }
 P.stats = nil              -- 지난 계산 요약 (진단용)
 P.pick = {}                -- (0.56.0) 받은 퀘스트의 목표 이름마다 지난번 고른 위치 { x, y } (key "퀘스트|이름")
+-- (0.96.0) 흔들림 줄이기(S3): 첫 목적지를 자주 바꾸지 않음
+P.HOLD = 20                -- 첫 목적지를 정한 뒤 이 초 안에는 "더 짧은 길"·"벗어남"으로 바꾸지 않음
+P.GAIN = 150               -- "더 짧은 길"로 첫 목적지를 바꾸려면 전체 거리가 이만큼(야드) 넘게 줄어야 함
+P.BAN = 60                 -- 방금 버린 첫 목적지는 이 초 동안 다시 첫 목적지로 고르지 않음 (A→B→A 왕복 방지)
+P.firstKey, P.firstAt = nil, nil   -- 지금 첫 목적지 key, 정한 시각
+P.dropKey, P.dropAt = nil, nil     -- 방금 버린 첫 목적지 key, 버린 시각
 
 -- 경로 계산 --------------------------------------------------------------------
 
@@ -412,6 +418,15 @@ function K.LinePlan(ctx)
   local fresh
   -- 경로를 벗어남: 지난 첫 목적지보다 지금 갈 수 있는 가장 가까운 곳이 STRAY야드 넘게 가까움
   local stray = kept and kept[1] and greedy[1] and kept[1] ~= greedy[1] and (D(0, kept[1]) > D(0, greedy[1]) + P.STRAY)
+  -- (0.96.0) S3: 방금 정한 첫 목적지는 HOLD초 동안 유지, 방금 버린 곳으로는 BAN초 동안 돌아가지 않음
+  local now = ctx.now or (GetTime and GetTime()) or 0
+  local held   -- 바꿀 뻔했지만 참은 이유 (진행 기록 g 줄 hold)
+  local function Young() return P.firstAt ~= nil and (now - P.firstAt) < P.HOLD end
+  local function Banned(n) return n and P.dropKey ~= nil and n.key == P.dropKey and (now - (P.dropAt or 0)) < P.BAN end
+  if stray and (Young() or Banned(greedy[1])) then
+    stray = false
+    held = "stray"
+  end
   local ck, cf, k1, g1   -- (0.95.1) 진행 기록용: 지난 순서·새 경로 비용, 지난·새 첫 지점까지 거리 (야드)
   if kept and kept[1] then k1 = D(0, kept[1]) end
   if greedy[1] then g1 = D(0, greedy[1]) end
@@ -423,7 +438,11 @@ function K.LinePlan(ctx)
       if Cost(g2, D) < Cost(fresh, D) then fresh = g2 end
     end
     ck, cf = Cost(kept, D), Cost(fresh, D)
-    if cf < ck * P.KEEP_RATIO then
+    if cf < ck * P.KEEP_RATIO and fresh[1] ~= kept[1] and (ck - cf < P.GAIN or Young() or Banned(fresh[1])) then
+      fresh = kept           -- (0.96.0) S3: 첫 목적지가 바뀌는 "더 짧은 길"은 절약이 크고, 정한 지 오래됐을 때만
+      how = "kept"
+      held = held or "better"
+    elseif cf < ck * P.KEEP_RATIO then
       how = "better"
     else
       fresh = kept
@@ -435,12 +454,18 @@ function K.LinePlan(ctx)
   end
   local final = P.NearFirst(fresh, D)
   if final ~= fresh then how = how .. "+near" end
+  -- (0.96.0) 첫 목적지가 바뀌었으면 시각을 적고, 아직 남아 있는 지난 첫 목적지는 "방금 버림"으로 기억
+  local f1 = final[1] and final[1].key or nil
+  if f1 ~= P.firstKey then
+    if P.firstKey and byKey[P.firstKey] then P.dropKey, P.dropAt = P.firstKey, now end
+    P.firstKey, P.firstAt = f1, now
+  end
   local keys = {}
   for i, n in ipairs(final) do keys[i] = n.key end
   P.last = { m = m, order = keys }
   local function Yd(v) return type(v) == "number" and math.floor(v + 0.5) or nil end
   P.stats = { nodes = #nodes, hard = #hardNodes, cost = Cost(final, D), how = how,
-    ck = Yd(ck), cf = Yd(cf), k1 = Yd(k1), g1 = Yd(g1) }
+    ck = Yd(ck), cf = Yd(cf), k1 = Yd(k1), g1 = Yd(g1), hold = held }
 
   -- 어려운 것만 있는 NPC는 끝에서 가까운 순서로
   local tail, cur = {}, final[#final]

@@ -1015,6 +1015,7 @@ BuildPlan = function(level, m)
       end
     end
   end
+  Guide.planPos = (px and py) and { m, px, py } or nil   -- (0.96.0) 목적지 약속(Commit) 거리 비교용: 기준 지도에서 본 내 위치
   local plan = {}
   planDeferred = {}
   planSkippedN = 0
@@ -1766,6 +1767,7 @@ local function Compute()
       if okO and type(fo) == "table" then steps = fo end
     end
     if (steps[1] and steps[1].key) ~= k0 then Guide.rule = "filter" end
+    Guide.filterMoved = (steps[1] and steps[1].key) ~= k0   -- (0.96.0) 수락 정리·목록 가득이 맨 앞을 바꿈 (Commit 해제)
   end
   if KQG.PartyNeed then
     for _, g in ipairs(steps) do
@@ -1796,6 +1798,31 @@ local function Compute()
       if unpin then pinned = nil end
     elseif not okA and ReportBug then
       ReportBug("고정", tostring(sA), "")
+    end
+  end
+  -- (0.96.0) 목적지 약속(Commit.lua): 수락·제출하러 가는 곳은 해제 조건이 생길 때까지 맨 앞
+  if KQG.CommitApply then
+    local k0 = steps[1] and steps[1].key
+    local A = KQG.Active
+    local w = A and A.why
+    local ps = KQG.Planner and KQG.Planner.stats
+    local okC, sC = pcall(KQG.CommitApply, steps, {
+      pinned = pinned, forced = forced, rule = Guide.rule, how = ps and ps.how, map = m, filter = Guide.filterMoved,
+      nearFirst = A and A.nearFirst,
+      dist = function(g)   -- 기준 지도에서 본 거리(야드). 하위 지도(동굴 등)에서도 재도록. 모르면 g.dist
+        local pp = Guide.planPos
+        if pp and g.map == pp[1] and type(g.loc) == "table" and type(g.loc[4]) == "number" and type(g.loc[5]) == "number" then
+          return MapDist(pp[2], pp[3], g.loc[4], g.loc[5])
+        end
+        return g.dist
+      end,
+      activePick = A and A.applied == true and (w == "pick" or w == "escort") and not pinned,
+    })
+    if okC and type(sC) == "table" then
+      steps = sC
+      if (steps[1] and steps[1].key) ~= k0 then Guide.rule = "commit" end
+    elseif not okC and ReportBug then
+      ReportBug("약속", tostring(sC), "")
     end
   end
   if t0 then Guide.computeMs = debugprofilestop() - t0 end
@@ -2504,6 +2531,7 @@ local function PlanSkip()
   if not g then return end
   db.planSkip = db.planSkip or {}
   db.planSkip[SkipKey(g)] = true
+  if KQG.Commit and KQG.Commit.Release then pcall(KQG.Commit.Release, "user") end   -- (0.96.0) 건너뛰면 약속도 풂
   Print("건너뜀: " .. StepTitle(g) .. " (퀘스트는 미완료로 보존됩니다. /kqg plan resetskip 으로 다시 안내)")
   dirty = true
 end
@@ -3070,6 +3098,9 @@ do
       return n
     end,
     pin = function(key) pinned = key dirty = true end,
+    commitUndo = function()   -- (0.96.0) [되돌리기] (Commit.lua)
+      return KQG.CommitUndo and KQG.CommitUndo(function(key) pinned = key dirty = true end, steps) or false
+    end,
     toggleGuide = GuideToggle,
     skipStep = PlanSkip,
     refreshQuests = RefreshQuests,
@@ -3858,6 +3889,8 @@ SlashCmdList["KQG"] = function(msg)
     -- (0.67.0) /kqg 왜 [n] · 이유 [n] (Why.lua)
   elseif KQG.ClassCommand and KQG.ClassCommand(msg) then
     -- (0.63.0) /kqg 직업 [번호·보류 번호·되돌리기] (ClassQuest.lua)
+  elseif KQG.CommitCommand and KQG.CommitCommand(msg, function(key) pinned = key dirty = true end, steps) then
+    -- (0.96.0) /kqg 되돌리기 · 약속 (Commit.lua)
   elseif KQG.ActiveCommand and KQG.ActiveCommand(msg) then
     -- (0.56.0) /kqg 고정 · 고정 해제 (Active.lua)
   elseif KQG.FlowCommand and KQG.FlowCommand(msg) then

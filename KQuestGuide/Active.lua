@@ -29,6 +29,9 @@ A.lastLoc = nil       -- 지난번 맨 앞 목표 단계의 위치 표시 (같�
 A.applied = nil       -- 지난 적용 결과: true 맨 앞에 둠, false 이 지도에 단계 없음, nil 고정 없음
 A.why = nil           -- 정한 이유 "plan" | "pick" | "escort"
 A.NEAR = 150          -- (0.58.0) 이 거리(야드) 안의 제출은 고정 단계보다 앞 (Planner P.LINK와 같은 값)
+-- (0.96.0) S3: 150야드 경계에서 들락날락하며 앞뒤가 바뀌던 문제 → 들어갈 때 130, 나갈 때 170 (히스테리시스)
+A.NEAR_IN, A.NEAR_OUT = 130, 170
+A.nearKeys = {}       -- 지난번 근처 제출로 앞에 둔 단계 key
 
 local function DB() return K.DB and K.DB() or nil end
 local function Now() return (GetTime and GetTime()) or 0 end
@@ -271,6 +274,22 @@ function K.ActiveApply(steps, pinned)
     if (g.kind == "doing" or g.kind == "turnin") and HasQ(g, q) then mine[#mine + 1] = g else rest[#rest + 1] = g end
   end
   if #mine == 0 then
+    -- (0.96.0) 경로 계획이 고른 고정(plan)이 다른 지역 퀘스트면 이 지역에서는 아무것도 붙잡지 못해
+    --   목표 사이를 계속 오갔음(2026-12-13 기록: 다른 지역 퀘스트 79363에 3시간 넘게 고정된 채 버섯구름 봉우리에서 4번 전환).
+    --   지금 경로 계획의 첫 단계가 이 지도의 수행 단계면 그 퀘스트로 고정을 옮깁니다. 직접 고른 것·호위는 그대로.
+    local w = Why()
+    local nq = (not pinG and w ~= "pick" and w ~= "escort") and QuestOf(steps[1], false) or nil
+    if nq and nq ~= q and not Failed(nq) then
+      K.ActiveSet(nq, "plan")
+      q = nq
+      A.moved = true
+      rest = {}
+      for _, g in ipairs(steps) do
+        if (g.kind == "doing" or g.kind == "turnin") and HasQ(g, q) then mine[#mine + 1] = g else rest[#rest + 1] = g end
+      end
+    end
+  end
+  if #mine == 0 then
     A.applied = false        -- 이 지도에 단계가 없음: 고정은 기억만
     return steps, unpin
   end
@@ -306,10 +325,13 @@ function K.ActiveApply(steps, pinned)
         for _, x in ipairs(g.quests) do if not Complete(x) then ready = false break end end
       end
       local d = ready and StepDist(g) or nil
-      if d and d <= A.NEAR and (not md or d < md) then near[#near + 1] = g else keep[#keep + 1] = g end
+      local lim = (g.key and A.nearKeys[g.key]) and A.NEAR_OUT or A.NEAR_IN   -- (0.96.0) 히스테리시스
+      if d and d <= lim and (not md or d < md) then near[#near + 1] = g else keep[#keep + 1] = g end
     end
     rest = keep
   end
+  A.nearKeys = {}
+  for _, g in ipairs(near) do if g.key then A.nearKeys[g.key] = true end end
   A.nearFirst = #near > 0
   local out = {}
   for _, g in ipairs(near) do out[#out + 1] = g end

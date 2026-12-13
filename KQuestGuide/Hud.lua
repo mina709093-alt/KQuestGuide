@@ -207,6 +207,18 @@ local function Build(f, ctx)
     h.orow[i] = o
   end
   h.cinfo = NewFS(h, 11, false, INK.label, IW - 20)
+  -- (0.96.0) 목적지가 바뀐 이유 한 줄 + [되돌리기] (Commit.lua K.CommitNote·K.CommitUndo)
+  h.creason = Wrap2(NewFS(h, 11, false, INK.off, IW - 20))
+  h.cundo = WashBtn(h, 64, 18, 11, true)
+  h.cundo.fs:SetPoint("CENTER", h.cundo, "CENTER", 0, 0)
+  h.cundo.fs:SetJustifyH("CENTER")
+  h.cundo.fs:SetText("되돌리기")
+  S.Ink(h.cundo.fs, T.accentText)
+  h.cundo.fn = function()
+    local c = h.ctx
+    if c and c.commitUndo then c.commitUndo() end
+    if c then c.setDirty() c.refresh() end
+  end
   -- (0.56.0) 진행 고정 켜기·끄기 (Active.lua). 켜져 있으면 지금 퀘스트를 끝낼 때까지 안내
   h.hold = WashBtn(h, 58, 18, 11, true)
   h.hold.fs:SetPoint("CENTER", h.hold, "CENTER", 0, 0)
@@ -730,6 +742,28 @@ Render = function(f, ctx)
   y = y - TextH(h.ctitle) - 5
   At(h.cwhere, h, ix, y)
   y = y - TextH(h.cwhere) - 6
+  -- (0.96.0) 바뀐 이유 (최근 30초) · [되돌리기] (자동 변경 뒤 10초)
+  local rt, ru = nil, false
+  if g and not min and K.CommitNote then
+    local okR, a, b = pcall(K.CommitNote)
+    if okR then rt, ru = a, b end
+  end
+  if rt then
+    h.creason:SetWidth(ru and (IW - 20 - 70) or (IW - 20))
+    h.creason:SetText(rt)
+    At(h.creason, h, ix, y)
+    if ru then
+      h.cundo:ClearAllPoints()
+      h.cundo:SetPoint("TOPRIGHT", h, "TOPLEFT", ix + IW - 20, y + 2)
+      h.cundo:Show()
+    else
+      h.cundo:Hide()
+    end
+    y = y - math.max(TextH(h.creason), ru and 16 or 0) - 6
+  else
+    h.creason:Hide()
+    h.cundo:Hide()
+  end
   for i = 1, OBJ_N do
     local o, d = h.orow[i], objs[i]
     if d then
