@@ -3,7 +3,7 @@
 --
 -- 하는 일: 지금 있는 지역에서 "받을 수 있는 퀘스트"와 "제출할 퀘스트"를 가까운 순서로 보여 주고,
 --          다음 목적지 방향을 화살표로 알려 줍니다. 퀘스트 이름/NPC/지역은 모두 한글입니다.
--- 명령어: /kqg (창 열기/닫기)  /kqg 던전  /kqg 추천  /kqg 기록  /kqg 수집  /kqg skip  /kqg back  /kqg arrow  /kqg waypoint  /kqg gray  /kqg gray chain  /kqg 자동기준  /kqg 동선  /kqg 보기  /kqg 미리받기  /kqg 정리  /kqg 책  /kqg minimap  /kqg gear  /kqg plan  /kqg debug
+-- 명령어: /kqg (창 열기/닫기)  /kqg 던전  /kqg 추천  /kqg 레벨링  /kqg 기록  /kqg 수집  /kqg skip  /kqg back  /kqg arrow  /kqg waypoint  /kqg gray  /kqg gray chain  /kqg 자동기준  /kqg 동선  /kqg 보기  /kqg 미리받기  /kqg 정리  /kqg 책  /kqg minimap  /kqg gear  /kqg plan  /kqg debug
 
 local Q = KQG_DATA or {}
 local MAP = KQG_MAP or {}
@@ -1563,6 +1563,8 @@ local function Compute()
       end
     end
   end
+  -- (0.97.0) 레벨링 엔진(LevelEngine.lua): 지역 판단을 계산만 합니다(추천만 모드, 안내 순서는 그대로). 오류가 나도 안내는 계속
+  if KQG.LevelHook and m then pcall(KQG.LevelHook, m, level, curMap) end
 
   -- 2) 진행 중 / 제출
   for qid in pairs(inLog) do
@@ -2239,6 +2241,10 @@ local function Refresh()
   end
   local ct = "지역 평가: |c" .. evcol .. zoneEval.text .. "|r"
   if levelZone then ct = ct .. "\n추천 이동 지역: |cfff0a23b" .. MapName(levelZone) .. "|r" end
+  if KQG.LevelNote then   -- (0.97.0) 레벨링 엔진 추천 두 줄 (LevelEngine.lua)
+    local l1, l2 = KQG.LevelNote()
+    if l1 then ct = ct .. "\n|cff3fa58e" .. l1 .. "|r" .. (l2 and ("\n|cffaaaaaa" .. l2 .. "|r") or "") end
+  end
   if KQG.PartyNote then
     local pn = KQG.PartyNote()
     if pn then ct = ct .. "\n" .. pn end
@@ -3612,6 +3618,10 @@ KQG.Print = Print
 KQG.ReadLog = function() ReadLog() end
 KQG.MarkDirty = function() Guide.src = Guide.src or "mark" dirty = true end   -- (0.55.0) ObjState.lua 목표 이벤트
 -- (0.95.1) 같은 계열 퀘스트 (Guide.SiblingHeld). 처음 본 퀘스트는 진행 기록 h 줄(q, by=들고 있는 퀘스트)
+-- (0.97.0) 레벨링 엔진(LevelEngine.lua)이 읽는 공개 함수: 받을 수 있는지·지역별 퀘스트·대륙 지도인지 (상태는 이 파일이 판단)
+KQG.Avail = function(id, level) return Avail(id, level) end
+KQG.ByMap = function(m) return byMap[m] end
+KQG.IsContinent = function(m) return Guide.IsContinent(m) end
 KQG.SiblingHeld = function(id)
   local held = Guide.SiblingHeld(id)
   if held and not Guide.sibTold[id] then
@@ -3849,6 +3859,9 @@ SlashCmdList["KQG"] = function(msg)
     -- (0.93.0) /kqg 추천 [진단|알림] → Recommend.lua KQG.RecommendCommand
     if KQG.RecommendCommand then KQG.RecommendCommand((msg:gsub("^%S+%s*", "")))
     elseif KQG.RecommendToggle then KQG.RecommendToggle() end
+  elseif msg == "레벨링" or msg == "level" or msg:sub(1, 10) == "레벨링 " or msg:sub(1, 6) == "level " then
+    -- (0.97.0) /kqg 레벨링 [진단|끔|켬|머물기|위험 …] → LevelEngine.lua
+    if KQG.LevelCommand then KQG.LevelCommand((msg:gsub("^%S+%s*", ""))) end
   elseif msg == "기록" or msg == "journal" then
     if KQG.JournalCommand then KQG.JournalCommand() end
   elseif msg == "수집" or msg == "found" then

@@ -173,6 +173,25 @@ local function Build(f, ctx)
   Solid(h.bnBar, INK.warn, 1)
   h.bn1 = NewFS(h, 12, true, INK.warn, IW - 30)
   h.bn2 = NewFS(h, 11, false, INK.label, IW - 30)
+  -- (0.97.0) 레벨링 엔진 [여기 머물기] (LevelEngine.lua K.LevelStay): 이번 레벨 동안 그 추천 지역을 다시 권하지 않음
+  h.bstay = WashBtn(h, 70, 18, 11, true)
+  h.bstay.fs:SetPoint("CENTER", h.bstay, "CENTER", 0, 0)
+  h.bstay.fs:SetJustifyH("CENTER")
+  h.bstay.fs:SetText("여기 머물기")
+  S.Ink(h.bstay.fs, T.accentText)
+  h.bstay.fn = function()
+    if K.LevelStay then K.LevelStay() end
+    local c = h.ctx
+    if c then c.setDirty() c.refresh() end
+  end
+  h.bstay.tip = function(b)
+    if not GameTooltip then return end
+    GameTooltip:SetOwner(b, "ANCHOR_LEFT")
+    GameTooltip:AddLine("여기 머물기")
+    GameTooltip:AddLine("이번 레벨 동안 이 지역 이동을 다시 권하지 않습니다. 안내 순서는 원래 바뀌지 않습니다(추천만).", 1, 1, 1, true)
+    GameTooltip:AddLine("자세히: /kqg 레벨링 진단", 0.7, 0.7, 0.7, true)
+    GameTooltip:Show()
+  end
 
   -- (0.63.0) 직업 퀘스트 띠 (ClassQuest.lua). 누르면 길 안내
   h.cls = WashBtn(h, IW, 20, 11)
@@ -652,7 +671,15 @@ Render = function(f, ctx)
     end
     local lz, lv = ctx.levelZone(), ev.level
     local t1, t2
-    if lz then
+    -- (0.97.0) 레벨링 엔진 추천이 있으면 그 두 줄을 먼저 (없거나 꺼지면 예전 문구)
+    local lc, ls = nil, false
+    if K.LevelNote then
+      local a, b, c, d = K.LevelNote()
+      if a then t1, t2, ls, lc = a, b or "", c and true or false, d end
+    end
+    if t1 then
+      -- 위에서 채움
+    elseif lz then
       t1, t2 = "→ " .. ctx.mapname(lz) .. "(으)로 이동 추천", "이 지역의 적정 레벨 퀘스트가 부족합니다"
     elseif lv == "low" then
       t1, t2 = "이 지역 퀘스트가 적습니다", "더 나은 이동 지역은 아직 찾지 못했습니다"
@@ -661,9 +688,20 @@ Render = function(f, ctx)
     end
     if t1 then
       y = y - 3
+      local ink = (lc == "go") and T.accentText or INK.warn
+      S.Ink(h.bn1, ink)
+      Solid(h.bnBar, (lc == "go") and T.accent or INK.warn, 1)
+      h.bn1:SetWidth(ls and (IW - 30 - 74) or (IW - 30))
       h.bn1:SetText(t1)
       h.bn2:SetText(t2)
       At(h.bn1, h, ix + 10, y)
+      if ls then
+        h.bstay:ClearAllPoints()
+        h.bstay:SetPoint("TOPRIGHT", h, "TOPLEFT", ix + IW - 20, y + 2)
+        h.bstay:Show()
+      else
+        h.bstay:Hide()
+      end
       local bh = TextH(h.bn1) + 2
       At(h.bn2, h, ix + 10, y - bh)
       bh = bh + TextH(h.bn2)
@@ -673,14 +711,14 @@ Render = function(f, ctx)
       h.bnBar:Show()
       y = y - bh - 4
     else
-      h.bn1:Hide() h.bn2:Hide() h.bnBar:Hide()
+      h.bn1:Hide() h.bn2:Hide() h.bnBar:Hide() h.bstay:Hide()
     end
     y = y - 5
     h.panels.info:Place(PAD, top, IW, top - y)
     y = y - 8
   else
     h.panels.info:Hide()
-    h.zone:Hide() h.eval:Hide() h.party:Hide() h.xp:Hide() h.bn1:Hide() h.bn2:Hide() h.bnBar:Hide()
+    h.zone:Hide() h.eval:Hide() h.party:Hide() h.xp:Hide() h.bn1:Hide() h.bn2:Hide() h.bnBar:Hide() h.bstay:Hide()
   end
 
   -- (0.63.0) 직업 퀘스트 띠: 지금 할 일 카드 바로 위 한 줄 (ClassQuest.lua, 오류가 나도 창은 그대로)
