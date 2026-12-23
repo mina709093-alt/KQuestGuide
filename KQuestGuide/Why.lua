@@ -16,6 +16,7 @@ local STATE = {
   TRAVELING_TO_PREREQUISITE_REGION = "다른 지역의 선행 퀘스트를 하러 가는 단계입니다",
   COMPLETING_PREREQUISITE_QUEST = "이 지역 퀘스트를 열기 위한 선행 퀘스트입니다",
   RETURNING_TO_TARGET_REGION = "선행 퀘스트를 마쳐서 원래 지역으로 돌아가는 단계입니다",
+  GRINDING_NEARBY = "다음 레벨이 조금 남아 근처에서 사냥하는 단계입니다 (레벨링 자동)",   -- (0.99.0)
 }
 local ACTIVE = { plan = "경로 계획이 고름", pick = "직접 고름", escort = "호위 시작" }
 

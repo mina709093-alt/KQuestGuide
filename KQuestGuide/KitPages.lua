@@ -1,7 +1,7 @@
 -- (0.80.0) 통합 메인 창 카드 페이지 — 코어 공통 페이지 틀(AzerothCompanion.Get("Kit"), 코어 0.5.0+)로 새로 그린 길잡이 화면
 --   AGENTS.md 0-0절 / research/main_ui/14_PAGE_KIT.md: 메인 창의 모든 페이지는 틀(대시보드·목록+상세·설정)로만 조립합니다.
 --   예전 창(KQGQuestSearchFrame 등)은 그대로 남습니다: 코어가 없거나 0.5.0보다 오래되었거나, 예전 창 스위치를 켜면 예전처럼 따로 뜹니다.
---   (0.92.0) 파티, (0.93.0) 추천은 예전 창을 없앴고 이 페이지만 있습니다.
+--   (0.92.0) 파티, (0.93.0) 추천은 예전 창을 없앴고 이 페이지만 있습니다. (0.98.0) 레벨링은 처음부터 이 페이지만 있습니다.
 --   여는 함수(명령·≡ 메뉴·단추)는 감싸서, 메인 창을 쓰는 동안에는 메인 창의 그 페이지를 열고 닫습니다.
 --   이 파일이 맡은 페이지는 MainPages.lua E.NATIVE에 적혀 있고, 그 페이지는 EmbedWindow(옛 창 띄우기)로 등록하지 않습니다.
 local K = KQG
@@ -1491,6 +1491,206 @@ KP.PAGES.party = {
   -- 등록될 때만: Party.lua의 3초 틱·참여 확인이 부르는 "다시 그릴 것" 표시
   route = function() K.PartyPageDirty = function() Dirty("adventure", "party") end end,
   events = { "GROUP_ROSTER_UPDATE" },
+}
+
+---------------------------------------------------------------------------
+-- (0.98.0) 모험 › 레벨링 — 레벨링 엔진(LevelEngine.lua LE.Page)이 만든 자료를 그림
+--   시안: research/leveling_route (2026-12-22 사용자 승인). 위 숫자 칸 4개 + 지금 판단 카드,
+--   왼쪽 아래 다음 지역 후보 / 가운데 보류 퀘스트·예상 경로(추정) / 오른쪽 내 속도·설정·아래 단추 하나
+---------------------------------------------------------------------------
+local LV_RISK = { { "safe", "안전" }, { "normal", "보통" }, { "bold", "공격" } }
+local LV_MODE = { { "advise", "추천만" }, { "auto", "자동" } }   -- (0.99.0)
+local LV_MODE_DESC = { advise = "안내 순서는 그대로, 추천만 보여 줌", auto = "[다음 지역]·이동 단계·보류가 판단을 따름", off = "꺼짐 · 아래 단추로 켭니다" }
+local LV_RISK_DESC = { safe = "+5레벨 이상 보류 · 정예는 1레벨 늦게", normal = "+5레벨 이상 보류 · 정예는 직업 기준", bold = "+6레벨부터 보류 · 정예는 1레벨 일찍" }
+local LV_STATE = {
+  off = { "레벨링 추천이 꺼져 있습니다", "길잡이 안내는 예전과 같습니다. 아래 단추로 켤 수 있습니다." },
+  wait = { "아직 판단이 없습니다", "길잡이가 기준 지역을 정하면 계산합니다." },
+  city = { "도시에서는 지역을 판단하지 않습니다", "도시를 벗어나면 다시 계산합니다." },
+  broken = { "레벨링 계산에 오류가 나서 멈췄습니다", "길잡이 안내는 그대로 됩니다. /kqg 레벨링 켬 으로 다시 켭니다." },
+}
+
+local function LvAct(pg, fn, ...)
+  local LE = K.Level
+  if LE and LE[fn] then LE[fn](...) end
+  if K.Compute then pcall(K.Compute) end
+  KP.LevelRefresh(pg)
+end
+
+local function LevelBuild(parent, pg)
+  local Kt = Kit()
+  pg.parent = parent
+  pg.stats = Kt.StatRow(parent, 4)
+  pg.nowCard = Kt.Section(parent, "지금 판단")
+  pg.nowCard.diag = pg.nowCard:AddHeadButton("진단 보기", "secondary", 76, function()
+    if K.LevelCommand then K.LevelCommand("진단") end
+  end)
+  pg.nowCard.stay = pg.nowCard:AddHeadButton("여기 머물기", "selected", 84, function() LvAct(pg, "Stay") end)
+  pg.now = Kt.Detail(pg.nowCard.body)
+  pg.zCard = Kt.Section(parent, "다음 지역 후보")
+  pg.zList = Kt.List(pg.zCard.body, { twoLine = true, rightW = 168, empty = "",
+    onSelect = function() pg.zList:Select(nil) end })
+  pg.hCard = Kt.Section(parent, "보류 퀘스트")
+  pg.hList = Kt.List(pg.hCard.body, { twoLine = true, rightW = 64, empty = "보류한 퀘스트가 없습니다.",
+    onSelect = function() pg.hList:Select(nil) end })
+  pg.pCard = Kt.Section(parent, "예상 경로")
+  pg.pList = Kt.List(pg.pCard.body, { twoLine = true, rightW = 52, empty = "",
+    onSelect = function() pg.pList:Select(nil) end })
+  pg.paceCard = Kt.Section(parent, "내 속도")
+  pg.pace = Kt.Detail(pg.paceCard.body)
+  pg.modeCard = Kt.Section(parent, "모드")
+  pg.mode = Kt.Detail(pg.modeCard.body)
+  pg.setCard = Kt.Section(parent, "위험 성향")
+  pg.set = Kt.Detail(pg.setCard.body)
+  pg.foot = Kt.Toolbar(parent)
+  pg.go = pg.foot:SetPrimary("", function() local f = pg.footFn if f then f() end end)
+  Kt.OnSize(parent, function() if pg.m then KP.LevelDraw(pg) end end)
+end
+
+function KP.LevelRefresh(pg)
+  local LE = K.Level
+  pg.m = LE and LE.Page and LE.Page() or { state = "broken", pace = {} }
+  KP.LevelDraw(pg)
+end
+
+local function LevelLayout(pg)
+  local Kt, parent = Kit(), pg.parent
+  local G = Kt.GAP
+  local w = Kt.W(parent)
+  local rw = math.max(200, math.min(250, math.floor(w * 0.25)))
+  local lw = w - rw - G
+  local mw = math.max(190, math.min(290, math.floor(lw * 0.4)))
+  local frameH = Kt.HEAD + 8 + Kt.PAD
+  pg.stats:ClearAllPoints()
+  pg.stats:SetPoint("TOPLEFT", parent, "TOPLEFT", 0, 0)
+  pg.stats:SetWidth(lw)
+  pg.stats:Layout()
+  pg.nowCard:ClearAllPoints()
+  pg.nowCard:SetPoint("TOPLEFT", pg.stats, "BOTTOMLEFT", 0, -G)
+  pg.nowCard:SetSize(lw, frameH + 62)
+  pg.zCard:ClearAllPoints()
+  pg.zCard:SetPoint("TOPLEFT", pg.nowCard, "BOTTOMLEFT", 0, -G)
+  pg.zCard:SetPoint("BOTTOMLEFT", parent, "BOTTOMLEFT", 0, 0)
+  pg.zCard:SetWidth(lw - mw - G)
+  local nh = math.max(1, math.min(3, #(pg.m.holds or {})))
+  pg.hCard:ClearAllPoints()
+  pg.hCard:SetPoint("TOPRIGHT", pg.nowCard, "BOTTOMRIGHT", 0, -G)
+  pg.hCard:SetSize(mw, frameH + nh * 44 + 16)
+  pg.pCard:ClearAllPoints()
+  pg.pCard:SetPoint("TOPRIGHT", pg.hCard, "BOTTOMRIGHT", 0, -G)
+  pg.pCard:SetPoint("BOTTOMLEFT", pg.zCard, "BOTTOMRIGHT", G, 0)
+  -- 오른쪽
+  pg.foot:ClearAllPoints()
+  pg.foot:SetPoint("BOTTOMRIGHT", parent, "BOTTOMRIGHT", 0, 0)
+  pg.foot:SetWidth(rw)
+  pg.paceCard:ClearAllPoints()
+  pg.paceCard:SetPoint("TOPRIGHT", parent, "TOPRIGHT", 0, 0)
+  pg.paceCard:SetSize(rw, frameH + 22 * 4 + 12)   -- (0.99.1) 4줄: 내 퀘스트 속도
+  pg.modeCard:ClearAllPoints()
+  pg.modeCard:SetPoint("TOPRIGHT", pg.paceCard, "BOTTOMRIGHT", 0, -G)
+  pg.modeCard:SetSize(rw, frameH + 64)
+  pg.setCard:ClearAllPoints()
+  pg.setCard:SetPoint("TOPRIGHT", pg.modeCard, "BOTTOMRIGHT", 0, -G)
+  pg.setCard:SetSize(rw, frameH + 64)
+  return rw
+end
+
+function KP.LevelDraw(pg)
+  local Kt, T, m = Kit(), Skin().T, pg.m
+  local rw = LevelLayout(pg)
+  local ok = m.state == "ok"
+  -- 숫자 칸
+  for i = 1, 4 do
+    local st = ok and m.stats[i]
+    if st then pg.stats:Set(i, st[1], st[2], st[3], Tone(st[4]))
+    else pg.stats:Set(i, ({ "지금 지역 (분당)", "기준선 (분당)", "남은 퀘스트", "다음 레벨까지" })[i], i == 4 and m.etaText or "-", "", T.muted) end
+  end
+  -- 지금 판단
+  pg.nowCard:SetTitle("지금 판단" .. (m.where and Tint(T.muted, "  ·  " .. m.where) or ""))
+  local now = m.now
+  pg.nowCard.stay:SetShown(ok and now and now.canStay or false)
+  pg.nowCard.diag:SetShown(m.state ~= "off")
+  if ok and now then
+    local text = now.t2
+    if now.note then text = (text ~= "" and (text .. "\n") or "") .. Tint(T.muted, now.note) end
+    pg.now:ShowItem({ title = Tint(now.ink == "warn" and T.warning or T.accent, now.t1), text = text })
+  else
+    local s = LV_STATE[m.state] or LV_STATE.wait
+    pg.now:ShowItem({ title = s[1], text = s[2] })
+  end
+  -- 다음 지역 후보
+  pg.zCard:SetTitle("다음 지역 후보  " .. Tint(T.muted, "60분 동안 얻을 경험치 (이동 시간 뺌)"))
+  local zi = {}
+  for i, z in ipairs(ok and m.zones or {}) do
+    local right = string.format("%.0f/분 · %d개", z.v, z.n) .. (z.here and "" or (" · 약 " .. z.travel .. "분"))
+    zi[i] = { key = z.m, title = (z.here and "· " or (i .. "  ")) .. z.name .. (z.lv ~= "" and Tint(T.muted, "  " .. z.lv) or ""),
+      sub = Tint(Tone(z.tone), z.note), right = z.top and Tint(T.accent, right) or right, dim = z.here }
+  end
+  pg.zList:SetEmpty(ok and "비교할 다른 지역이 없습니다." or "")
+  pg.zList:SetItems(zi, true)
+  -- 보류
+  local holds = ok and m.holds or {}
+  pg.hCard:SetTitle("보류 퀘스트" .. (#holds > 0 and Tint(T.muted, "  " .. #holds .. "개") or ""))
+  local hi = {}
+  for i, h in ipairs(holds) do
+    hi[i] = { key = h.id, title = h.name, sub = (h.re and (h.re .. "레벨에 다시 추천") or "조건이 바뀌면 다시 봅니다"), pill = { h.why, T.warning } }
+  end
+  pg.hList:SetItems(hi, true)
+  -- 예상 경로
+  pg.pCard:SetTitle("예상 경로  " .. Tint(T.muted, "추정"))
+  local pi = {}
+  for i, p in ipairs(ok and m.path or {}) do
+    pi[i] = { key = i, title = p.name, sub = p.sub, right = p.lv, dot = p.now and T.accent or T.muted, dim = p.last }
+  end
+  pg.pList:SetItems(pi, true)
+  -- 내 속도
+  local kv = {}
+  for i, r in ipairs(m.pace or {}) do kv[i] = { r[1], r[2] } end
+  pg.pace:ShowItem({ title = "", kv = kv })
+  -- (0.99.0) 모드: 추천만 / 자동 (꺼짐은 아래 단추)
+  local mw2 = math.floor((rw - Kt.PAD * 2 - 6) / 2)
+  local mbtn = {}
+  for i, r in ipairs(LV_MODE) do
+    local key = r[1]
+    mbtn[i] = { r[2], m.mode == key and "selected" or "secondary", function() LvAct(pg, "SetMode", key) end, mw2 }
+  end
+  pg.mode:ShowItem({ title = "", text = Tint(T.muted, LV_MODE_DESC[m.mode] or LV_MODE_DESC.off), buttons = mbtn })
+  -- 위험 성향
+  local btns, bw = {}, math.floor((rw - Kt.PAD * 2 - 12) / 3)
+  for i, r in ipairs(LV_RISK) do
+    local key = r[1]
+    btns[i] = { r[2], m.risk == key and "selected" or "secondary", function() LvAct(pg, "SetRisk", key) end, bw }
+  end
+  pg.set:ShowItem({ title = "", text = Tint(T.muted, LV_RISK_DESC[m.risk] or ""), buttons = btns })
+  -- 아래 단추 하나: 꺼짐 → 켜기, 머무는 중 → 머물기 해제, 그 밖 → 끄기
+  local label, kind
+  if m.mode == "off" or m.state == "broken" then
+    label, kind, pg.footFn = "레벨링 추천 켜기", "primary", function() LvAct(pg, "SetMode", "advise") end
+  elseif m.staying then
+    label, kind, pg.footFn = "머물기 해제", "primary", function() LvAct(pg, "Unstay") end
+  else
+    label, kind, pg.footFn = "레벨링 추천 끄기", "secondary", function() LvAct(pg, "SetMode", "off") end
+  end
+  pg.foot:SetPrimary(label, pg.go.fn, rw)
+  pg.go:SetKind(kind)
+  pg.label = label
+end
+
+-- 메인 창 모험 › 레벨링을 열고, 이미 그 화면이면 닫음. 페이지를 등록하지 못했으면 false (그때는 /kqg 레벨링이 진단 글을 씀)
+function KP.OpenLeveling()
+  local a = Core()
+  if not (KP.registered and E.NATIVE and E.NATIVE.leveling and type(a) == "table" and type(a.OpenMain) == "function"
+    and type(a.MainState) == "function") then return false end
+  local shown, c, i = a.MainState()
+  if shown and c == "adventure" and i == "leveling" then a.CloseMain() else Dirty("adventure", "leveling") a.OpenMain("adventure", "leveling") end
+  return true
+end
+
+KP.PAGES.leveling = {
+  cat = "adventure", id = "leveling", title = "레벨링", order = 15,
+  build = LevelBuild, refresh = function(pg) KP.LevelRefresh(pg) end,
+  -- 엔진이 새로 판단하면(LevelEngine LE.Hook) 이 페이지를 "다시 그릴 것"으로 표시
+  route = function() K.LevelPageDirty = function() Dirty("adventure", "leveling") end end,
+  events = { "PLAYER_LEVEL_UP", "PLAYER_XP_UPDATE" },
 }
 
 ---------------------------------------------------------------------------

@@ -89,12 +89,13 @@ local function clamp(v, a, b) if v < a then return a elseif v > b then return b 
 ---------------------------------------------------------------------------
 function LE.Cfg()
   local db = K.DB and K.DB()
-  if type(db) ~= "table" then return { mode = "advise", risk = "normal", byChar = {} } end
+  if type(db) ~= "table" then return { mode = "advise", risk = "normal", byChar = {}, xpSeen = {} } end
   local c = db.levelEngine
   if type(c) ~= "table" then c = {} db.levelEngine = c end
-  if c.mode ~= "off" and c.mode ~= "advise" then c.mode = "advise" end
+  if c.mode ~= "off" and c.mode ~= "advise" and c.mode ~= "auto" then c.mode = "advise" end
   if c.risk ~= "safe" and c.risk ~= "bold" then c.risk = "normal" end
   if type(c.byChar) ~= "table" then c.byChar = {} end
+  if type(c.xpSeen) ~= "table" then c.xpSeen = {} end
   return c
 end
 
@@ -344,6 +345,8 @@ function LE.Quest(id)
   local F = K.F
   if not (r and d and F) then qCache[id] = false return nil end
   v = { ql = r[F.LVL] or 0, rl = r[F.MIN] or 1, xp = d[1], te = d[2], el = d[3], src = d[4] }
+  local seen = LE.Cfg().xpSeen[id]   -- (0.99.1) 이 계정에서 실제로 받은 보상 경험치가 있으면 그 값
+  if type(seen) == "number" and seen > 0 then v.xp, v.seen = seen, true end
   if v.ql <= 0 then qCache[id] = false return nil end
   qCache[id] = v
   return v
@@ -486,7 +489,96 @@ function LE.Env(anchor, level)
   env.skeleton = LE.Skeleton
   env.travel = function(m) return LE.Travel(anchor, m) end
   env.progressHere = ProgressIn(anchor)
+  env.pace = LE.PaceK()
   return env
+end
+
+---------------------------------------------------------------------------
+-- (0.99.1) L5 내 속도 보정 (research/leveling_route/13_L5_PACE_CALIBRATION_DESIGN.md)
+--   xpSeen: 퀘스트를 낼 때 실제로 받은 경험치(감소 없는 레벨일 때만) → LE.Quest가 표 값 대신 씀. 계정 공통
+--   pace: 같은 지역에서 이어서 낸 퀘스트 구간의 실제 시간 ÷ 예상 시간. 캐릭터별 byChar.pace = { k, n, seg }
+---------------------------------------------------------------------------
+LE.PACE = { GAP = 300, MIN_N = 3, MIN_T = 600, W = 0.2, LO = 0.5, HI = 2.0, USE_N = 2 }
+
+local function PaceState()
+  local st = LE.State()
+  local p = st.pace
+  if type(p) ~= "table" or type(p.k) ~= "number" then p = { k = 1, n = 0 } st.pace = p end
+  return p
+end
+LE.PaceState = PaceState
+
+-- 계산에 쓰는 속도 계수: 구간을 USE_N번 이상 잰 뒤부터
+function LE.PaceK()
+  local ok, p = pcall(PaceState)
+  if not ok or (p.n or 0) < LE.PACE.USE_N then return 1 end
+  return clamp(p.k, LE.PACE.LO, LE.PACE.HI)
+end
+
+-- 구간 하나 끝냄: 조건(퀘스트 MIN_N개·MIN_T초 이상)을 채우면 k에 반영
+local function PaceClose(p)
+  local g = p.seg
+  p.seg = nil
+  if not g or (g.n or 0) < LE.PACE.MIN_N or (g.t or 0) < LE.PACE.MIN_T or (g.e or 0) <= 0 then return false end
+  local ratio = clamp(g.t / g.e, LE.PACE.LO, LE.PACE.HI)
+  p.k = clamp((1 - LE.PACE.W) * p.k + LE.PACE.W * ratio, LE.PACE.LO, LE.PACE.HI)
+  p.n = (p.n or 0) + 1
+  return true
+end
+LE.PaceClose = PaceClose
+
+-- 퀘스트를 냈을 때 (QUEST_TURNED_IN). now·map·party를 넘기면 시험용
+function LE.OnTurnIn(id, xpReward, now, map, party)
+  local q = LE.Quest(id)
+  local cfg = LE.Cfg()
+  -- 1) 실제 보상 경험치
+  local xr = Num(xpReward)
+  local lv = Num(Call(UnitLevel, "player"))
+  if q and xr and xr > 0 and lv and LE.Reduce(q.ql, lv) >= 1 then
+    local d = LV.Q[id]
+    local tab = d and d[1]
+    if not (tab and tab > 0 and xr > tab * 1.6) then   -- 경험치 증가 버프 같은 큰 차이는 버림
+      cfg.xpSeen[id] = xr
+      qCache[id] = nil
+    end
+  end
+  -- 2) 내 속도 구간
+  now = now or Clock()
+  map = map or (LE.advice and LE.advice.map)
+  if party == nil then party = (K.PartyActive and K.PartyActive()) and true or false end
+  local p = PaceState()
+  if party or not map or not q then
+    if party then PaceClose(p) end
+    return
+  end
+  local _, cls = Call(UnitClass, "player")
+  local c = LE.CLS[(type(cls) == "string" and not Secret(cls)) and cls or ""] or DEFAULT_CLS
+  local g = p.seg
+  if g and g.m ~= map then PaceClose(p) g = nil end
+  if not g then
+    p.seg = { m = map, last = now, t = 0, e = 0, n = 0 }   -- 구간 시작: 첫 제출은 시각만 기록
+    return
+  end
+  g.t = g.t + math.min(math.max(now - g.last, 0), LE.PACE.GAP)
+  g.e = g.e + ((q.te or 300) / c.speed) * ((q.el or 0) > 0 and 1.5 or 1)
+  g.n = g.n + 1
+  g.last = now
+end
+
+function LE.PaceReset()
+  local st = LE.State()
+  st.pace = { k = 1, n = 0 }
+  LE.dirty = true
+end
+
+-- 화면·진단 글: "×1.15 (구간 4번)" / "재는 중 (구간 1/2번)"
+function LE.PaceText()
+  local ok, p = pcall(PaceState)
+  if not ok then return "-" end
+  if (p.n or 0) < LE.PACE.USE_N then
+    return string.format("재는 중 (구간 %d/%d번)", p.n or 0, LE.PACE.USE_N)
+  end
+  return string.format("×%.2f (구간 %d번)", LE.PaceK(), p.n)
 end
 
 ---------------------------------------------------------------------------
@@ -525,6 +617,7 @@ function LE.Evaluate(anchor, level, now)
   local env = LE.Env(anchor, level)
   local adv = LE.Decide(env, st, now)
   adv.map, adv.level, adv.at = anchor, level, now
+  adv.prog = env.progressHere and true or false
   local holds = adv.cur.holds or {}
   table.sort(holds, function(a, b) if a.re ~= b.re then return (a.re or 99) < (b.re or 99) end return a.id < b.id end)
   adv.holds = holds
@@ -560,6 +653,7 @@ function LE.Hook(anchor, level, cur)
   LE.dirty = false
   LE.lastAt = now
   LE.advice = LE.Evaluate(anchor, level, now)
+  if K.LevelPageDirty then pcall(K.LevelPageDirty) end
 end
 
 function K.LevelHook(anchor, level, cur)
@@ -647,7 +741,185 @@ end
 K.LevelStay = function() return LE.Stay() end
 
 ---------------------------------------------------------------------------
--- 명령: /kqg 레벨링 [진단|끔|켬|머물기|머물기 해제|위험 안전|보통|공격]
+-- (0.99.0) L4 자동 모드: 길잡이 계획(KQuestGuide.lua Compute·BuildPlan)이 읽는 엔진 결과
+--   research/leveling_route/12_L4_AUTO_MODE_DESIGN.md (2026-12-22 사용자 승인 A-1~A-4)
+--   돌려주는 표(자동 모드이고 판단이 있을 때만, 아니면 nil → 길잡이는 예전 계산 그대로):
+--     moveTo  = 위쪽 이동 추천 지역(엔진이 move/after일 때) (A2)
+--     target  = [다음 지역] 단계 목적지 (A1). noMove = true면 이동 단계를 만들지 않음([여기 머물기], A7)
+--     early   = 남은 퀘스트 앞에 이동 단계를 둠(EMPTY·TOOHARD·GRAYOUT, 이 지역 진행 중 퀘스트 없음) (A3)
+--     hold    = { [퀘스트] = true } 수락 단계에서 뺄 보류 퀘스트 (A4)
+--     grind   = 근처 사냥 조언(엔진 LEVELUP) (A5),  zones = 후보 지역 { m, n } (A6),  why = 이유 글
+---------------------------------------------------------------------------
+LE.EARLY = { EMPTY = true, TOOHARD = true, GRAYOUT = true }
+
+function LE.AutoPlan()
+  local cfg = LE.Cfg()
+  if cfg.mode ~= "auto" or LE.broken then return nil end
+  local a = LE.advice
+  if not a or a.city or not a.cur then return nil end
+  if a.why == "PARTY" or a.why == "FORCED" then return nil end
+  local st = LE.State()
+  local o = { hold = {}, zones = {}, why = LE.WHY[a.first or a.why] }
+  for _, h in ipairs(a.holds or {}) do o.hold[h.id] = true end
+  local b = a.best
+  local stayed = b and st.stay[b.m] == a.level
+  if a.action == "move" or a.action == "after" then o.moveTo = a.to end
+  if a.action == "grind" then o.grind = a.grind end
+  if stayed then
+    o.noMove = true
+  else
+    o.target = a.to or (b and b.m) or nil
+  end
+  o.early = a.action == "move" and LE.EARLY[a.first or a.why] and not a.prog and true or false
+  for _, z in ipairs({ a.best, a.alt and a.alt[1], a.alt and a.alt[2] }) do
+    if z and st.stay[z.m] ~= a.level then o.zones[#o.zones + 1] = { m = z.m, n = z.n or 0 } end
+  end
+  if o.grind then o.target, o.zones = nil, {} end   -- 사냥하고 이 지역에 남음: 떠날 지역도, 떠나기 전에 받을 것도 없음
+  return o
+end
+K.LevelAuto = function()
+  local ok, o = pcall(LE.AutoPlan)
+  return ok and o or nil
+end
+
+---------------------------------------------------------------------------
+-- (0.98.0) 모험 › 레벨링 페이지 자료 (KitPages.lua가 그림). 화면 글만 만들고 판단은 바꾸지 않음
+--   돌려주는 표: { mode, risk, staying, state = "off"|"wait"|"city"|"ok", where, stats, now, zones, holds, path, pace }
+---------------------------------------------------------------------------
+local function Pct(v, base)
+  if not (v and base and base > 0) then return nil end
+  return math.floor((v / base - 1) * 100 + 0.5)
+end
+local function Range(m)
+  local z = LV.Z[m]
+  if not (z and z[3] and z[4]) then return "" end
+  local a, b = math.floor(z[3] + 0.5), math.floor(z[4] + 0.5)
+  return a == b and tostring(a) or (a .. "–" .. b)
+end
+local function RowNote(r, cur, st, level)
+  if st.stay[r.m] == level then return "다음 레벨까지 숨김", "muted" end
+  if not cur.v or cur.v <= 0 or cur.n == 0 then return "지금 지역은 할 퀘스트 없음", "accent" end
+  local p = Pct(r.v, cur.v) or 0
+  if r.v >= LE.C.GAIN * cur.v then return "지금보다 " .. p .. "% 많음", "accent" end
+  if math.abs(p) <= 10 then return "지금과 비슷", "muted" end
+  if p > 0 then return "지금보다 " .. p .. "% 많음 (이동할 만큼은 아님)", "muted" end
+  return "지금보다 적음", "muted"
+end
+
+function LE.Page()
+  local cfg = LE.Cfg()
+  local st = LE.State()
+  local m = { mode = cfg.mode, risk = cfg.risk, staying = next(st.stay) ~= nil, broken = LE.broken }
+  -- 내 속도: 길잡이 기록(Journal)의 시간당 경험치
+  local r
+  if type(K.XPRate) == "function" then
+    local ok, v = pcall(K.XPRate)
+    if ok and type(v) == "table" then r = v end
+  end
+  m.pace = {
+    { "시간당 경험치", r and r.rate and Kxp(r.rate) or "기록 모음 중" },
+    { "다음 레벨까지", r and r.eta and ("약 " .. Mins(r.eta) .. "분") or "-" },
+    { "잰 구간", r and (r.how == "recent" and "최근 30분" or r.how == "level" and "이번 레벨" or "-") or "-" },
+    { "내 퀘스트 속도", LE.PaceText() },
+  }
+  m.etaText = r and r.eta and (r.eta >= 3600 and string.format("약 %.1f시간", r.eta / 3600) or ("약 " .. Mins(r.eta) .. "분")) or "-"
+  if cfg.mode == "off" then m.state = "off" return m end
+  if LE.broken then m.state = "broken" return m end
+  local a = LE.advice
+  if not a then m.state = "wait" return m end
+  if a.city then m.state, m.where = "city", MapName(a.map) return m end
+  m.state = "ok"
+  local cur = a.cur
+  m.where = string.format("%s %d레벨", MapName(a.map), a.level)
+  m.stats = {
+    { "지금 지역 (분당)", string.format("%.0f", cur.v or 0), "60분 가치 · 추정", "accent" },
+    { "기준선 (분당)", string.format("%.0f", a.base or 0), a.level .. "레벨 평균 사냥", "text" },
+    { "남은 퀘스트", cur.n .. "개", (cur.held or 0) > 0 and ("보류 " .. cur.held .. "개 따로") or "보류 없음", "text" },
+    { "다음 레벨까지", m.etaText, r and r.rate and "지금 속도 기준" or "속도를 재는 중", "text" },
+  }
+  -- 지금 판단 (길잡이 창 지역 카드와 같은 글)
+  local t1, t2, canStay, ink = LE.Note()
+  local b = a.best
+  local note
+  if a.why == "DWELL" and b then
+    note = MapName(b.m) .. "이(가) 더 낫지만 이 지역에 온 지 10분이 안 됐습니다"
+  elseif a.why == "CONFIRM" and b then
+    note = MapName(b.m) .. "이(가) 더 나은지 한 번 더 확인하는 중입니다"
+  end
+  m.now = { t1 = t1 or "지금은 지역을 바꿀 이유가 없습니다", t2 = t2 or "", note = note, canStay = canStay and true or false,
+    ink = ink or "go", act = a.action, why = a.first or a.why }
+  -- 후보 지역 (1~3위 + 지금 지역)
+  m.zones = {}
+  local seen = {}
+  for _, z in ipairs({ a.best, a.alt and a.alt[1], a.alt and a.alt[2] }) do
+    if z and not seen[z.m] then
+      seen[z.m] = true
+      local nt, tone = RowNote(z, cur, st, a.level)
+      m.zones[#m.zones + 1] = { m = z.m, name = MapName(z.m), note = nt, tone = tone, v = z.v or 0, n = z.n or 0,
+        travel = Mins(z.travel), top = #m.zones == 0 and tone == "accent", lv = Range(z.m) }
+    end
+  end
+  m.zones[#m.zones + 1] = { m = a.map, name = MapName(a.map) .. " (지금)", note = "남은 퀘스트 " .. cur.n .. "개", tone = "muted",
+    v = cur.v or 0, n = cur.n, here = true, lv = Range(a.map) }
+  -- 보류
+  m.holds = {}
+  for _, h in ipairs(a.holds or {}) do
+    m.holds[#m.holds + 1] = { id = h.id, name = K.QName and K.QName(h.id) or tostring(h.id), why = LE.HOLD[h.why] or h.why, re = h.re }
+  end
+  -- 예상 경로 (추정): 지금 → 추천 지역 → 레벨이 맞는 다음 후보
+  m.path = { { name = MapName(a.map), lv = tostring(a.level), sub = "지금 · 남은 퀘스트 " .. cur.n .. "개", now = true } }
+  local nextM = a.to or (b and not st.stay[b.m] and b.v >= LE.C.GAIN * (cur.v or 0) and b.m) or nil
+  if nextM then
+    local nb
+    for _, z in ipairs({ a.best, a.alt and a.alt[1], a.alt and a.alt[2] }) do if z and z.m == nextM then nb = z end end
+    m.path[#m.path + 1] = { name = MapName(nextM), lv = Range(nextM),
+      sub = nb and string.format("이동 약 %d분 · 퀘스트 %d개", Mins(nb.travel), nb.n) or "추천 지역" }
+  end
+  local rest = {}
+  for _, z in ipairs({ a.best, a.alt and a.alt[1], a.alt and a.alt[2] }) do
+    local zz = z and LV.Z[z.m]
+    if zz and z.m ~= nextM and zz[4] and zz[4] > a.level then rest[#rest + 1] = { m = z.m, lo = zz[3] or 0 } end
+  end
+  table.sort(rest, function(x, y) if x.lo ~= y.lo then return x.lo < y.lo end return x.m < y.m end)
+  for i = 1, math.min(2, #rest) do m.path[#m.path + 1] = { name = MapName(rest[i].m), lv = Range(rest[i].m), sub = "예상" } end
+  m.path[#m.path + 1] = { name = "그다음", lv = "", sub = "레벨이 오르면 다시 계산합니다", last = true }
+  return m
+end
+
+function LE.SetRisk(v)
+  local cfg = LE.Cfg()
+  if v ~= "safe" and v ~= "normal" and v ~= "bold" then return false end
+  cfg.risk = v
+  LE.dirty = true
+  if K.MarkDirty then K.MarkDirty() end
+  return true
+end
+
+function LE.SetMode(v)
+  local cfg = LE.Cfg()
+  if v ~= "off" and v ~= "advise" and v ~= "auto" then return false end
+  cfg.mode = v
+  if v == "off" then LE.advice = nil else LE.broken, LE.dirty = nil, true end
+  if K.MarkDirty then K.MarkDirty() end
+  return true
+end
+
+-- 머물기 해제 (명령과 페이지 단추가 같이 씀). 풀린 지역 수
+function LE.Unstay()
+  local st = LE.State()
+  local n = 0
+  for m in pairs(st.stay) do st.stay[m] = nil; n = n + 1 end
+  -- 머물기 전 이동 추천을 그대로 되살린다 (확인·머무름 시간을 다시 기다리지 않게)
+  local u = st.unstay
+  if n > 0 and type(u) == "table" and u.to then st.move = { to = u.to, at = Clock(), why = u.why, lv = u.lv } end
+  st.unstay = nil
+  LE.dirty = true
+  if K.MarkDirty then K.MarkDirty() end
+  return n
+end
+
+---------------------------------------------------------------------------
+-- 명령: /kqg 레벨링 (페이지) [진단|끔|켬|자동|추천|머물기|머물기 해제|속도 초기화|위험 안전|보통|공격]
 ---------------------------------------------------------------------------
 local function Print(s) if K.Print then K.Print(s) end end
 local ACT = { stay = "머물기", move = "이동 추천", after = "끝나고 이동", grind = "근처 사냥" }
@@ -656,7 +928,7 @@ local RISK = { ["안전"] = "safe", ["보통"] = "normal", ["공격"] = "bold", 
 function LE.Diagnose()
   local a = LE.advice
   local cfg = LE.Cfg()
-  Print("레벨링 엔진: 모드 " .. (cfg.mode == "off" and "끔" or "추천만") .. " · 위험 " .. cfg.risk .. (LE.broken and " · 오류로 멈춤" or ""))
+  Print("레벨링 엔진: 모드 " .. (cfg.mode == "off" and "끔" or cfg.mode == "auto" and "자동" or "추천만") .. " · 위험 " .. cfg.risk .. (LE.broken and " · 오류로 멈춤" or ""))
   if not a then Print("아직 판단이 없습니다(도시·비행 중이거나 계산 전).") return end
   if a.city then Print(MapName(a.map) .. "은(는) 도시라서 판단하지 않습니다.") return end
   local c = a.cur
@@ -677,13 +949,17 @@ function LE.Diagnose()
   if a.grind then
     Print(string.format("  사냥: 약 %d마리 · 약 %.0f분 · 몹 %d~%d레벨", a.grind.kills, a.grind.minutes, a.grind.mob[1], a.grind.mob[2]))
   end
-  Print("  시간·가치는 추정입니다. 안내 순서는 바꾸지 않습니다(추천만).")
+  Print("  내 퀘스트 속도: " .. LE.PaceText() .. " (1보다 크면 예상보다 느림, 시간 계산에 씀)")
+  Print(cfg.mode == "auto" and "  시간·가치는 추정입니다. 자동: [다음 지역]·이동 단계가 이 판단을 따릅니다." or "  시간·가치는 추정입니다. 안내 순서는 바꾸지 않습니다(추천만).")
 end
 
 function K.LevelCommand(msg)
   msg = (msg or ""):gsub("^%s+", ""):gsub("%s+$", "")
   local cfg = LE.Cfg()
-  if msg == "" or msg == "진단" or msg == "diag" then
+  if msg == "" and K.KitPages and K.KitPages.OpenLeveling and K.KitPages.OpenLeveling() then
+    -- (0.98.0) /kqg 레벨링 = 모험 › 레벨링 페이지 (메인 창이 없으면 아래 진단 글)
+    return
+  elseif msg == "" or msg == "진단" or msg == "diag" then
     LE.dirty = true
     if K.Compute then pcall(K.Compute) end
     LE.Diagnose()
@@ -692,23 +968,19 @@ function K.LevelCommand(msg)
     LE.advice = nil
     Print("레벨링 추천을 껐습니다. 안내는 예전과 같습니다. (켜기: /kqg 레벨링 켬)")
   elseif msg == "켬" or msg == "on" or msg == "추천" then
-    cfg.mode = "advise"
-    LE.broken, LE.dirty = nil, true
+    LE.SetMode("advise")
     Print("레벨링 추천을 켰습니다(추천만: 안내 순서는 바꾸지 않음).")
   elseif msg == "자동" or msg == "auto" then
-    Print("자동 모드는 아직 없습니다. 지금은 추천만 합니다.")
+    LE.SetMode("auto")
+    Print("레벨링 자동 모드를 켰습니다. [다음 지역]·이동 단계와 보류 퀘스트가 엔진 판단을 따릅니다. (되돌리기: /kqg 레벨링 추천)")
   elseif msg == "머물기 해제" or msg == "stay off" then
-    local st = LE.State()
-    local n = 0
-    for m in pairs(st.stay) do st.stay[m] = nil; n = n + 1 end
-    -- 머물기 전 이동 추천을 그대로 되살린다 (확인·머무름 시간을 다시 기다리지 않게)
-    local u = st.unstay
-    if n > 0 and type(u) == "table" and u.to then st.move = { to = u.to, at = Clock(), why = u.why, lv = u.lv } end
-    st.unstay = nil
-    LE.dirty = true
+    local n = LE.Unstay()
     Print(n > 0 and "머물기를 풀었습니다. 이동 추천을 다시 합니다." or "머무는 중인 지역이 없습니다.")
   elseif msg == "머물기" or msg == "stay" then
     if LE.Stay() then Print("이번 레벨 동안 이 지역에 머물도록 했습니다.") else Print("지금은 이동 추천이 없습니다.") end
+  elseif msg == "속도 초기화" then
+    LE.PaceReset()
+    Print("내 퀘스트 속도를 처음(×1.00)으로 돌렸습니다. 퀘스트를 내면서 다시 잽니다.")
   elseif msg:match("^위험") or msg:match("^risk") then
     local v = RISK[msg:match("%S+%s+(%S+)") or ""]
     if v then
@@ -719,7 +991,7 @@ function K.LevelCommand(msg)
       Print("쓰는 법: /kqg 레벨링 위험 안전|보통|공격")
     end
   else
-    Print("쓰는 법: /kqg 레벨링 [진단|끔|켬|머물기|머물기 해제|위험 안전|보통|공격]")
+    Print("쓰는 법: /kqg 레벨링 [진단|끔|켬|자동|추천|머물기|머물기 해제|속도 초기화|위험 안전|보통|공격]")
   end
   if K.MarkDirty then K.MarkDirty() end
 end
@@ -732,8 +1004,9 @@ if type(CreateFrame) == "function" then
   for _, e in ipairs({ "QUEST_ACCEPTED", "QUEST_TURNED_IN", "QUEST_REMOVED", "PLAYER_LEVEL_UP", "PLAYER_EQUIPMENT_CHANGED", "PLAYER_DEAD" }) do
     pcall(ev.RegisterEvent, ev, e)
   end
-  ev:SetScript("OnEvent", function(_, e)
+  ev:SetScript("OnEvent", function(_, e, a1, a2)
     if e == "PLAYER_DEAD" then LE.deaths[#LE.deaths + 1] = Clock() end
+    if e == "QUEST_TURNED_IN" then pcall(LE.OnTurnIn, a1, a2) end
     if e == "PLAYER_LEVEL_UP" then candCache = nil end
     LE.dirty = true
   end)

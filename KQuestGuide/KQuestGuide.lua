@@ -718,6 +718,7 @@ local STATE_KO = {
   MOVING_TO_TURN_IN_NPC = "제출 NPC로 이동",
   TURNING_IN_QUEST = "퀘스트 제출",
   MOVING_TO_NEXT_REGION = "다음 지역으로 이동",
+  GRINDING_NEARBY = "근처에서 사냥",   -- (0.99.0) 레벨링 자동 모드 [근처 사냥]
 }
 
 local planHist = {}       -- 최근 완료한 단계 (최대 3)
@@ -1126,7 +1127,8 @@ BuildPlan = function(level, m)
     local hubs = {}
     for _, id in ipairs(byMap[m] or {}) do
       -- 목록(Compute 3번)과 같은 조건(Avail)으로 받을 퀘스트를 고릅니다. (0.29.0) 미리 받기 퀘스트도 넣습니다
-      if Avail(id, level) or Guide.prepick[id] then
+      -- (0.99.0) 자동 모드: 엔진이 보류한 퀘스트(레벨 높음·정예·연속 사망)는 수락 단계에서 뺌 (A4)
+      if (Avail(id, level) or Guide.prepick[id]) and not (Guide.levelAuto and Guide.levelAuto.hold[id]) then
         local st = Q[id][F.START]
         local key = "acc" .. st[1] .. st[2]
         local g = hubs[key]
@@ -1354,12 +1356,35 @@ BuildPlan = function(level, m)
   end
 
   -- 5) 할 일이 없으면 다음 지역 (남은 조건을 확인한 뒤)
-  if #plan == 0 and planMode ~= "external" then
+  --   (0.99.0) 자동 모드(Guide.levelAuto): 목적지 = 엔진 1순위(A1), [여기 머물기]면 이동 단계 없음(A7),
+  --   이 지역에 할 만한 퀘스트가 없으면 남은 단계 앞에 이동 단계(A3), 다음 레벨이 조금 남았으면 [근처 사냥](A5)
+  local LA = Guide.levelAuto
+  if (#plan == 0 or (LA and LA.early and LA.target)) and planMode ~= "external" then
     local pending = 0
     for qid in pairs(inLog) do pending = pending + 1 end
     local target
-    for _, z in ipairs(zoneRank) do
-      if z.map ~= m and z.score >= 6 then target = z.map break end
+    if LA then
+      target = not LA.noMove and not LA.grind and LA.target ~= m and LA.target or nil
+    else
+      for _, z in ipairs(zoneRank) do
+        if z.map ~= m and z.score >= 6 then target = z.map break end
+      end
+    end
+    if LA and LA.grind and #plan == 0 then
+      -- 다음 레벨에 이 지역에서 열리는 퀘스트 하나를 목표로: 근처에서 사냥하고 레벨이 오르면 그 퀘스트를 받음
+      local gq
+      for _, id in ipairs(byMap[m] or {}) do
+        if not Avail(id, level) and Avail(id, level + 1) and Guide.HasXY(Q[id][F.START]) then gq = id break end
+      end
+      if gq then
+        local gr = LA.grind
+        local g = MkStep("travel", "GRINDING_NEARBY", "grind" .. m, { gq }, Q[gq][F.START])
+        g.title = string.format("|cfff2b851[근처 사냥]|r 약 %d마리 · 몹 %d~%d레벨", gr.kills, gr.mob[1], gr.mob[2])
+        g.where = string.format("다음 레벨까지 약 %d분(추정). 레벨이 오르면 이 지역 퀘스트 %d개가 열립니다. 화살표는 그때 받을 퀘스트 NPC입니다.",
+          math.max(1, math.floor(gr.minutes + 0.5)), gr.opens)
+        g.src = "engine"
+        Add(g)
+      end
     end
     if target then
       local bestq, bf2
@@ -1372,9 +1397,13 @@ BuildPlan = function(level, m)
       if bestq then
         local g = MkStep("travel", "MOVING_TO_NEXT_REGION", "region" .. target, { bestq }, Q[bestq][F.START])
         g.title = "|cfff2b851[다음 지역]|r " .. MapName(target) .. "(으)로 이동"
-        g.where = "이 지역의 퀘스트를 모두 마쳤습니다." .. (pending > 0 and (" (진행 중 퀘스트 " .. pending .. "개는 다른 지역에서 제출/수행)") or "")
+        g.where = ((LA and LA.why) and ("레벨링 자동: " .. LA.why .. ".") or "이 지역의 퀘스트를 모두 마쳤습니다.")
+          .. (pending > 0 and (" (진행 중 퀘스트 " .. pending .. "개는 다른 지역에서 제출/수행)") or "")
           .. " " .. Guide.Travel("교통수단 정보가 없어 직접 이동하세요.")
+        g.src = LA and "engine" or nil
+        local n0 = #plan
         Add(g)
+        if n0 > 0 and #plan > n0 then table.insert(plan, 1, table.remove(plan)) end   -- (0.99.0) A3: 남은 단계 앞으로
       end
     end
   end
@@ -1565,6 +1594,9 @@ local function Compute()
   end
   -- (0.97.0) 레벨링 엔진(LevelEngine.lua): 지역 판단을 계산만 합니다(추천만 모드, 안내 순서는 그대로). 오류가 나도 안내는 계속
   if KQG.LevelHook and m then pcall(KQG.LevelHook, m, level, curMap) end
+  -- (0.99.0) 자동 모드(L4): 엔진 결과를 이번 계산의 이동 추천·[다음 지역]·보류에 씀. 추천만·꺼짐·판단 없음이면 nil = 예전 계산
+  Guide.levelAuto = (KQG.LevelAuto and m) and KQG.LevelAuto() or nil
+  if Guide.levelAuto then levelZone = Guide.levelAuto.moveTo end
 
   -- 2) 진행 중 / 제출
   for qid in pairs(inLog) do
@@ -1698,7 +1730,12 @@ local function Compute()
   end
 
   -- 6) 다른 지역 추천(보조): 이동 추천이 나왔을 때만 후보를 보여 준다. 현재 지역 목록은 그대로 둔다.
-  if levelZone then
+  if levelZone and Guide.levelAuto then
+    -- (0.99.0) 자동: 엔진 후보 지역(1~3순위) (A6)
+    for _, z in ipairs(Guide.levelAuto.zones) do
+      if z.m ~= m then table.insert(suggestions, { map = z.m, n = z.n }) end
+    end
+  elseif levelZone then
     for _, z in ipairs(zoneRank) do
       if z.map ~= m and z.score >= math.max(8, (zoneEval.score or 0) * 2) and z.good >= 3 then
         table.insert(suggestions, { map = z.map, n = math.floor(z.score) })
@@ -1711,10 +1748,16 @@ local function Compute()
   --   ([다음 지역] 단계는 이 중 첫 번째를 고름), 이동 추천 지역, 후보 목록
   do
     local zones = {}
-    for _, z in ipairs(zoneRank) do
-      if z.map ~= m and z.score >= 6 then
-        zones[#zones + 1] = z.map
-        if #zones >= 3 then break end
+    if Guide.levelAuto then
+      -- (0.99.0) 자동: [다음 지역]으로 갈 엔진 지역과 후보 지역에서 미리 받기 (A6)
+      if Guide.levelAuto.target then zones[#zones + 1] = Guide.levelAuto.target end
+      for _, z in ipairs(Guide.levelAuto.zones) do if z.m ~= m then zones[#zones + 1] = z.m end end
+    else
+      for _, z in ipairs(zoneRank) do
+        if z.map ~= m and z.score >= 6 then
+          zones[#zones + 1] = z.map
+          if #zones >= 3 then break end
+        end
       end
     end
     if levelZone then zones[#zones + 1] = levelZone end
@@ -3860,7 +3903,7 @@ SlashCmdList["KQG"] = function(msg)
     if KQG.RecommendCommand then KQG.RecommendCommand((msg:gsub("^%S+%s*", "")))
     elseif KQG.RecommendToggle then KQG.RecommendToggle() end
   elseif msg == "레벨링" or msg == "level" or msg:sub(1, 10) == "레벨링 " or msg:sub(1, 6) == "level " then
-    -- (0.97.0) /kqg 레벨링 [진단|끔|켬|머물기|위험 …] → LevelEngine.lua
+    -- (0.97.0) /kqg 레벨링 [진단|끔|켬|머물기|위험 …] → LevelEngine.lua. (0.98.0) 빈 /kqg 레벨링 = 모험 › 레벨링 페이지
     if KQG.LevelCommand then KQG.LevelCommand((msg:gsub("^%S+%s*", ""))) end
   elseif msg == "기록" or msg == "journal" then
     if KQG.JournalCommand then KQG.JournalCommand() end
