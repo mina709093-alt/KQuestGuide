@@ -3663,6 +3663,32 @@ KQG.MarkDirty = function() Guide.src = Guide.src or "mark" dirty = true end   --
 -- (0.95.1) 같은 계열 퀘스트 (Guide.SiblingHeld). 처음 본 퀘스트는 진행 기록 h 줄(q, by=들고 있는 퀘스트)
 -- (0.97.0) 레벨링 엔진(LevelEngine.lua)이 읽는 공개 함수: 받을 수 있는지·지역별 퀘스트·대륙 지도인지 (상태는 이 파일이 판단)
 KQG.Avail = function(id, level) return Avail(id, level) end
+-- (0.99.2) 레벨링 엔진 연계: 선행 조건만 못 채웠고, 못 채운 선행이 모두 set(이번에 할 퀘스트)에 있으면 true
+KQG.ChainOpen = function(id, level, set)
+  if not Basic(id, level) then return false end
+  local r = Q[id]
+  local wait = false
+  if r[F.PREG] then   -- 모두 끝내야 하는 선행
+    for _, p in ipairs(r[F.PREG]) do
+      if not DoneC(p) then
+        if not set[p] then return false end
+        wait = true
+      end
+    end
+  end
+  if r[F.PRES] then   -- 하나만 끝내면 되는 선행
+    local done, inSet = false, false
+    for _, p in ipairs(r[F.PRES]) do
+      if DoneC(p) then done = true elseif set[p] then inSet = true end
+    end
+    if not done then
+      if not inSet then return false end
+      wait = true
+    end
+  end
+  return wait   -- 선행이 없거나 다 끝났으면 false(이미 받을 수 있는 퀘스트는 Avail 쪽에서 셈)
+end
+
 KQG.ByMap = function(m) return byMap[m] end
 KQG.IsContinent = function(m) return Guide.IsContinent(m) end
 KQG.SiblingHeld = function(id)

@@ -39,6 +39,8 @@ LE.C = {
   MOVE_TTL = 1800,      -- 이동 권고 유지 시간(초)
   HOLD_LV_RED = 5,      -- 퀘스트가 이만큼 높으면 보류
   TIE = 0.10,           -- 이 비율 안이면 동점
+  CHAIN_DEPTH = 3,      -- (0.99.2) 같은 지역 연계 퀘스트를 몇 단계까지 셈
+  CHAIN_W = 0.8,        -- (0.99.2) 연계 퀘스트 경험치 가중(아직 못 받는 퀘스트라 조금 덜 침)
   MOVE_MIN = 4.0,       -- 옮겨 갈 묶음은 이동 시간의 이 배수 이상
   MOVE_MIN_T = 1200,    -- 옮겨 갈 묶음은 최소 20분 분량
   HORIZON = 3600,       -- 비교 기준 60분
@@ -187,6 +189,30 @@ function LE.Bundle(m, P, env, needXP)
       end
     end
   end
+  -- (0.99.2) 연계: 이번에 할 퀘스트를 끝내면 이 지역에서 열리는 다음 퀘스트 (CHAIN_DEPTH 단계까지)
+  if env.chainOpen then
+    local set, cand = {}, {}
+    for _, e in ipairs(list) do set[e.id] = true end
+    for _, id in ipairs(env.byMap(m) or {}) do if not set[id] and not env.avail(id, P) then cand[#cand + 1] = id end end
+    for _ = 1, LE.C.CHAIN_DEPTH do
+      local add = {}
+      for _, id in ipairs(cand) do
+        if not set[id] and env.chainOpen(id, P, set) then
+          local q = env.quest(id)
+          if q and (q.xp or 0) > 0 and LE.QuestState(id, P, env) == "go" then add[#add + 1] = id end
+        end
+      end
+      if #add == 0 then break end
+      for _, id in ipairs(add) do
+        set[id] = true
+        local q = env.quest(id)
+        local xp = q.xp * LE.Reduce(q.ql, P) * LE.C.CHAIN_W
+        local t = LE.QuestTime(id, env)
+        local kill = t * 0.25 / 30 * kill1
+        list[#list + 1] = { id = id, xp = xp, t = t, kill = kill, s = (xp + kill) / t, chain = true }
+      end
+    end
+  end
   for _, id in ipairs(env.logEnd and env.logEnd(m) or {}) do
     local q = env.quest(id)
     if q and (q.xp or 0) > 0 then
@@ -202,6 +228,7 @@ function LE.Bundle(m, P, env, needXP)
     if b.t >= LE.C.BUNDLE_T then break end
     if want > 0 and b.xp >= want then break end
     b.xp, b.t, b.n, b.kill = b.xp + e.xp, b.t + e.t, b.n + 1, b.kill + e.kill
+    if e.chain then b.chain = (b.chain or 0) + 1 end
     b.ids[#b.ids + 1] = e.id
   end
   b.rate = b.t > 0 and (b.xp + b.kill) / (b.t / 60) or 0
@@ -482,6 +509,7 @@ function LE.Env(anchor, level)
   env.quest = LE.Quest
   env.byMap = function(m) return K.ByMap and K.ByMap(m) or {} end
   env.avail = function(id, P) return K.Avail and K.Avail(id, P) or false end
+  env.chainOpen = K.ChainOpen and function(id, P, set) return K.ChainOpen(id, P, set) end or nil
   env.logEnd = function(m) return ends[m] or {} end
   env.logDone = function(id) return K.LogComplete and K.LogComplete(id) end
   env.need = function(P) return LV.NEED[P] end
@@ -498,7 +526,9 @@ end
 --   xpSeen: 퀘스트를 낼 때 실제로 받은 경험치(감소 없는 레벨일 때만) → LE.Quest가 표 값 대신 씀. 계정 공통
 --   pace: 같은 지역에서 이어서 낸 퀘스트 구간의 실제 시간 ÷ 예상 시간. 캐릭터별 byChar.pace = { k, n, seg }
 ---------------------------------------------------------------------------
-LE.PACE = { GAP = 300, MIN_N = 3, MIN_T = 600, W = 0.2, LO = 0.5, HI = 2.0, USE_N = 2 }
+-- (0.99.2) GAP: 제출 사이가 이보다 길면 쉬는 시간으로 보고 그 사이는 빼고 구간을 이어 감(전에는 5분까지만 셈).
+--          파티 중에도 잼(전에는 파티면 구간을 끊음). 엔진 자료에 없는 퀘스트는 예상 300초로 셈
+LE.PACE = { GAP = 1500, MIN_N = 3, MIN_T = 600, W = 0.2, LO = 0.5, HI = 2.0, USE_N = 2 }
 
 local function PaceState()
   local st = LE.State()
@@ -543,14 +573,11 @@ function LE.OnTurnIn(id, xpReward, now, map, party)
     end
   end
   -- 2) 내 속도 구간
+  -- (0.99.2) party 인자는 예전 호환용이고 쓰지 않음: 파티 중에도 잼
   now = now or Clock()
   map = map or (LE.advice and LE.advice.map)
-  if party == nil then party = (K.PartyActive and K.PartyActive()) and true or false end
   local p = PaceState()
-  if party or not map or not q then
-    if party then PaceClose(p) end
-    return
-  end
+  if not map then return end
   local _, cls = Call(UnitClass, "player")
   local c = LE.CLS[(type(cls) == "string" and not Secret(cls)) and cls or ""] or DEFAULT_CLS
   local g = p.seg
@@ -559,8 +586,10 @@ function LE.OnTurnIn(id, xpReward, now, map, party)
     p.seg = { m = map, last = now, t = 0, e = 0, n = 0 }   -- 구간 시작: 첫 제출은 시각만 기록
     return
   end
-  g.t = g.t + math.min(math.max(now - g.last, 0), LE.PACE.GAP)
-  g.e = g.e + ((q.te or 300) / c.speed) * ((q.el or 0) > 0 and 1.5 or 1)
+  local gap = math.max(now - g.last, 0)
+  if gap > LE.PACE.GAP then g.last = now return end   -- 쉬는 시간: 이번 제출은 새 출발점
+  g.t = g.t + gap
+  g.e = g.e + (((q and q.te) or 300) / c.speed) * ((q and (q.el or 0) > 0) and 1.5 or 1)
   g.n = g.n + 1
   g.last = now
 end
@@ -934,11 +963,13 @@ function LE.Diagnose()
   local c = a.cur
   Print(string.format("기준 %s %d레벨: 판단 %s(%s%s)", MapName(a.map), a.level, ACT[a.action] or a.action, a.why,
     a.first and a.first ~= a.why and ("/" .. a.first) or ""))
-  Print(string.format("  지금 지역: 퀘스트 %d개 · 60분 가치 %.0f/분 · 보류 %d · 기준선 %.0f/분", c.n, c.v or 0, c.held or 0, a.base or 0))
+  Print(string.format("  지금 지역: 퀘스트 %d개%s · 60분 가치 %.0f/분 · 보류 %d · 기준선 %.0f/분", c.n,
+    (c.chain or 0) > 0 and ("(연계 " .. c.chain .. "개 포함)") or "", c.v or 0, c.held or 0, a.base or 0))
   local rows = { a.best, a.alt and a.alt[1], a.alt and a.alt[2] }
   for i, r in ipairs(rows) do
     if r then
-      Print(string.format("  후보 %d: %s 퀘스트 %d개 · 60분 가치 %.0f/분 · 이동 약 %d분", i, MapName(r.m), r.n, r.v or 0, Mins(r.travel)))
+      Print(string.format("  후보 %d: %s 퀘스트 %d개%s · 60분 가치 %.0f/분 · 이동 약 %d분", i, MapName(r.m), r.n,
+        (r.chain or 0) > 0 and ("(연계 " .. r.chain .. "개 포함)") or "", r.v or 0, Mins(r.travel)))
     end
   end
   for i, h in ipairs(a.holds or {}) do
